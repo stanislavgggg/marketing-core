@@ -194,11 +194,11 @@ test("справочник названий: разделы, пропуски, �
   await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, await startRun("voonix"), facts, null);
   await runChecks("2026-12-29");
   const issue = (await sql<{ actual: string }>("select actual from data_issues where source_id = 'voonix' and check_kind = 'new_value' and status = 'open'"))[0];
-  assert.match(issue.actual, /1 названий.*57 регистраций.*ng - tg ads/);
+  assert.match(issue.actual, /1 пар.*57 регистраций.*ng - tg ads/);
 
   const call = await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_voonix", arguments: { from: "2026-12-01", to: "2026-12-31" } } }, "viewer", "t");
   const rows = JSON.parse((call as { result: { content: { text: string }[] } }).result.content[0].text).rows as { key: string; regs: number | string }[];
-  assert.deepEqual(rows.map((r) => [r.key, Number(r.regs)]).sort(), [["(нет в справочнике)", 57], ["Mūsų Statymai", 4]]);
+  assert.deepEqual(rows.map((r) => [r.key, Number(r.regs)]).sort(), [["(трекера нет в справочнике)", 57], ["Mūsų Statymai", 4]]);
 });
 
 test("комьюнити: главный источник Voonix, таблица сверяется с частью без рассылок", async () => {
@@ -219,4 +219,31 @@ test("комьюнити: главный источник Voonix, таблица
   assert.deepEqual([regs.value, regs.source, regs.check?.value, regs.check?.compared_with?.value, regs.check?.verdict], [325, "voonix_community", 230, 230, "сходится"]);
   const [ftd] = await answerMetric("ftd", "community", "2026-12-22", "2026-12-28");
   assert.deepEqual([ftd.value, ftd.check?.difference, ftd.check?.verdict], [28, 2, "расходится"]);
+});
+
+test("проект по паре «трекер + бренд» и выполнение KPI", async () => {
+  await sql("delete from tracker_directory");
+  await sql("delete from voonix_facts_daily");
+  const dir = parseTrackerNaming([
+    ["Trackers", "Type of activity", "Project", "Tracker name in Voonix", "Brand name"],
+    ["l1", "Telegram Croatia", "BALKAN JACKPOT", "TGmrk", "Betrepublic"],
+    ["l2", "Telegram Lithuania", "LUCKY GURU", "TGmrk", "Beef"],
+    ["l3", "Newsletter Lithuania", "Casinoguru", "CG_LT_email", "Rollcasino"],
+  ]).rows;
+  await loadRows({ sourceId: "tracker_naming", table: "tracker_directory", dateColumn: null, tracked: [], full: true }, await startRun("tracker_naming"), dir, null);
+  const facts = mapEarnings([
+    { date: "2026-12-10", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 1, campaign_label: "TGmrk", advertiser_name: "Betrepublic", signups: 5, FTD: 20, total_income: 100 },
+    { date: "2026-12-10", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 2, campaign_label: "TGmrk", advertiser_name: "Beef.casino", signups: 7, FTD: 40, total_income: 4000 },
+    { date: "2026-12-10", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 3, campaign_label: "TGmrk", advertiser_name: "Martin.Casino", signups: 1, FTD: 0, total_income: -2000 },
+    { date: "2026-12-10", site_id: 10, site_name: "MAIL", site_group: "Community", campaignid: 4, campaign_label: "CG_LT_email", advertiser_name: "Pike", signups: 2, FTD: 30, total_income: 900 },
+  ]);
+  await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, await startRun("voonix"), facts, null);
+  const got = await sql<{ advertiser: string; project: string }>("select advertiser, project from voonix_with_project order by advertiser");
+  assert.deepEqual(got.map((r) => [r.advertiser, r.project]), [["Beef.casino", "LUCKY GURU"], ["Betrepublic", "BALKAN JACKPOT"], ["Martin.Casino", "(бренда нет в справочнике)"], ["Pike", "Casinoguru"]]);
+
+  const call = await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_kpi_progress", arguments: { month: "2026-12" } } }, "viewer", "t");
+  const kpi = JSON.parse((call as { result: { content: { text: string }[] } }).result.content[0].text).rows as { scope: string; metric: string; target: number; actual: number | null; percent: number | null; target_status: string }[];
+  const row = (scope: string, metric: string) => kpi.find((r) => r.scope === scope && r.metric === metric)!;
+  assert.deepEqual([row("community_com", "ftd").actual, row("community_com", "ftd").target, row("community_mail", "ftd").actual, row("community_mail", "ftd").target_status], [60, 77, 30, "disputed"]);
+  assert.deepEqual([row("community", "revenue").actual, row("community", "revenue").percent, row("community", "paid_ftd").actual], [3000, 12, null]);
 });

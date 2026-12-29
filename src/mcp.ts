@@ -176,20 +176,45 @@ const TOOLS: Tool[] = [
     },
     run: async (args) => {
       const [from, to] = range(args);
-      const group = pick(
-        args,
-        { total: "'все'", project: "coalesce(nullif(p.project, ''), '(нет в справочнике)')", activity_type: "coalesce(nullif(p.activity_type, ''), '(нет в справочнике)')", site: "v.site", site_group: "v.site_group", advertiser: "v.advertiser", tracker: "v.label", month: "to_char(v.date, 'YYYY-MM')" },
-        "project",
-      );
+      const group = pick(args, { total: "'все'", project: "v.project", activity_type: "v.activity_type", site: "v.site", site_group: "v.site_group", advertiser: "v.advertiser", tracker: "v.label", month: "to_char(v.date, 'YYYY-MM')" }, "project");
       const siteGroup = String(args.site_group ?? "Community");
       const rows = await sql(
         `select ${group} as key, sum(v.clicks) as clicks, sum(v.regs) as regs, sum(v.ftd) as ftd, round(sum(v.deposits_eur), 2) as deposits_eur, round(sum(v.revenue_eur), 2) as revenue_eur
-         from voonix_facts_daily v left join tracker_projects p on p.name_key = lower(v.label)
+         from voonix_with_project v
          where v.date between $1 and $2 and ($3 = 'all' or v.site_group = $3)
          group by 1 order by sum(v.revenue_eur) desc limit 200`,
         [from, to, siteGroup],
       );
       return { period: { from, to }, site_group: siteGroup, rows, data_status: await dataStatus(["voonix", "tracker_naming"]) };
+    },
+  },
+  {
+    name: "get_kpi_progress",
+    description: "Выполняется ли план: цели (KPI) на месяц и факт на сегодня. Факт по FTD и доходу комьюнити берётся из Voonix. У цели есть статус: «disputed» значит, что в команде называли разные цифры, — об этом нужно сказать.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["month"], properties: { month: { type: "string", description: "Месяц, ГГГГ-ММ" } } },
+    run: async (args) => {
+      const month = String(args.month ?? "");
+      if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("month нужен в формате ГГГГ-ММ");
+      const from = `${month}-01`;
+      const end = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
+      const to = end.toISOString().slice(0, 10);
+      const sites: Record<string, string> = { community: "true", community_com: "site = 'COM'", community_mail: "site = 'MAIL'" };
+      const columns: Record<string, string> = { ftd: "sum(ftd)", revenue: "round(sum(revenue_eur), 2)" };
+      const last = (await sql<{ d: unknown }>("select max(date) as d from voonix_facts_daily where site_group = 'Community' and date between $1 and $2", [from, to]))[0]?.d;
+      const lastDay = last ? (last instanceof Date ? last.toISOString() : String(last)).slice(0, 10) : null;
+      const targets = await sql<{ scope: string; metric: string; target: string | number; status: string; source: string; note: string }>("select scope, metric, target, status, source, note from kpi_targets where month = $1 order by scope, metric", [from]);
+      const rows = [];
+      for (const t of targets) {
+        let actual: number | null = null;
+        if (sites[t.scope] && columns[t.metric]) {
+          const v = (await sql<{ v: string | number | null }>(`select ${columns[t.metric]} as v from voonix_facts_daily where site_group = 'Community' and ${sites[t.scope]} and date between $1 and $2`, [from, to]))[0]?.v;
+          actual = v === null || v === undefined ? 0 : Number(v);
+        }
+        const target = Number(t.target);
+        rows.push({ scope: t.scope, metric: t.metric, target, actual, percent: actual === null || target === 0 ? null : Math.round((actual / target) * 1000) / 10, target_status: t.status, source: t.source, note: actual === null ? `${t.note} Факт по этой цели в ядро не загружается.`.trim() : t.note });
+      }
+      return { month, days_in_month: end.getUTCDate(), fact_through: lastDay, money: "EUR", rows, data_status: await dataStatus(["voonix"]) };
     },
   },
   {
