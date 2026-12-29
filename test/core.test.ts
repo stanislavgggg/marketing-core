@@ -7,6 +7,8 @@ import { closeDb, sql } from "../src/lib/db.js";
 import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
 import { asRows, mapEarnings, undouble } from "../src/connectors/voonix.js";
+import { answer, type Model } from "../src/scout.js";
+import { handleEvent, roleFor } from "../src/slack-bot.js";
 import { answerMetric } from "../src/metrics.js";
 
 after(closeDb);
@@ -246,4 +248,32 @@ test("проект по паре «трекер + бренд» и выполне
   const row = (scope: string, metric: string) => kpi.find((r) => r.scope === scope && r.metric === metric)!;
   assert.deepEqual([row("community_com", "ftd").actual, row("community_com", "ftd").target, row("community_mail", "ftd").actual, row("community_mail", "ftd").target_status], [60, 77, 30, "disputed"]);
   assert.deepEqual([row("community", "revenue").actual, row("community", "revenue").percent, row("community", "paid_ftd").actual], [3000, 12, null]);
+});
+
+test("Scout: цифра берётся из инструмента, чужим не отвечает, проблемы данных видит только разработчик", async () => {
+  const seenTools: string[][] = [];
+  const model: Model = async ({ messages, tools }) => {
+    seenTools.push((tools as { name: string }[]).map((t) => t.name));
+    const last = messages[messages.length - 1];
+    if (typeof last.content === "string") return { content: [{ type: "tool_use", id: "t1", name: "get_kpi_progress", input: { month: "2026-12" } }] };
+    const result = JSON.parse((last.content as { content: string }[])[0].content) as { rows: { scope: string; metric: string; actual: number; target: number }[] };
+    const row = result.rows.find((r) => r.scope === "community_com" && r.metric === "ftd")!;
+    return { content: [{ type: "text", text: `FTD COM: ${row.actual} из ${row.target}` }] };
+  };
+  const direct = await answer("Как идёт план по FTD?", [], "viewer", "test", model, "2026-12-29");
+  assert.deepEqual([direct.text, direct.tools], ["FTD COM: 60 из 77", ["get_kpi_progress"]]);
+  assert.ok(!seenTools[0].includes("get_data_issues"));
+
+  process.env.SLACK_ALERT_USER_ID = "UDEV";
+  process.env.SCOUT_ALLOWED_USERS = "UBOSS, UOTHER";
+  assert.deepEqual([roleFor("UDEV"), roleFor("UBOSS"), roleFor("UNOBODY"), roleFor("")], ["developer", "viewer", null, null]);
+  const posts: [string, string, string | undefined][] = [];
+  const post = async (channel: string, text: string, thread?: string) => void posts.push([channel, text, thread]);
+  await handleEvent({ type: "app_mention", user: "UBOSS", channel: "C1", ts: "10.1", text: "<@UBOT> как идёт план по FTD?" }, model, post);
+  await handleEvent({ type: "message", channel_type: "im", user: "UNOBODY", channel: "D1", ts: "10.2", text: "дай цифры" }, model, post);
+  await handleEvent({ type: "message", channel_type: "im", bot_id: "B1", user: "UBOSS", channel: "D1", ts: "10.3", text: "эхо" }, model, post);
+  await handleEvent({ type: "message", channel_type: "channel", user: "UBOSS", channel: "C1", ts: "10.4", text: "разговор не с ботом" }, model, post);
+  assert.deepEqual(posts.map((p) => [p[0], p[2]]), [["C1", "10.1"], ["D1", undefined]]);
+  assert.equal(posts[0][1], "FTD COM: 60 из 77");
+  assert.match(posts[1][1], /нет разрешения/);
 });

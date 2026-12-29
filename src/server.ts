@@ -1,3 +1,4 @@
+import { startScout } from "./slack-bot.js";
 import { createServer } from "node:http";
 import { runChecks } from "./checks.js";
 import { sql } from "./lib/db.js";
@@ -60,6 +61,7 @@ const server = createServer(async (request, response) => {
 const port = Number(process.env.PORT) || 3000;
 server.listen(port, "0.0.0.0", () => {
   console.log(`marketing-core слушает порт ${port}`);
+  startScout();
   if (process.env.SCHEDULER !== "off") {
     void tick();
     setInterval(() => void tick(), 10 * 60_000);

@@ -1,0 +1,93 @@
+import { answer, claudeModel, type Model, type Turn } from "./scout.js";
+import type { Role } from "./mcp.js";
+
+/**
+ * Scout в Slack через Socket Mode: сервис сам открывает соединение со Slack,
+ * поэтому наружу ничего открывать не нужно.
+ */
+
+type SlackEvent = { type: string; subtype?: string; bot_id?: string; user?: string; text?: string; channel?: string; channel_type?: string; ts?: string; thread_ts?: string };
+
+const env = (name: string) => process.env[name]?.trim() ?? "";
+
+async function slack(method: string, token: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const response = await fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+  const data = (await response.json()) as Record<string, unknown>;
+  if (!data.ok) throw new Error(`Slack ${method}: ${String(data.error)}`);
+  return data;
+}
+
+/** Кому бот отвечает и с какой ролью. Разработчик видит ещё и проблемы данных. */
+export function roleFor(user: string): Role | null {
+  const developer = env("SLACK_ALERT_USER_ID");
+  if (user !== "" && user === developer) return "developer";
+  const allowed = env("SCOUT_ALLOWED_USERS").split(",").map((s) => s.trim()).filter(Boolean);
+  return allowed.includes(user) ? "viewer" : null;
+}
+
+const threads = new Map<string, Turn[]>();
+const seen = new Set<string>();
+
+export async function handleEvent(event: SlackEvent, model: Model, post: (channel: string, text: string, threadTs?: string) => Promise<void>): Promise<void> {
+  const direct = event.type === "message" && event.channel_type === "im";
+  if (!(direct || event.type === "app_mention")) return;
+  if (event.bot_id || event.subtype || !event.user || !event.channel || !event.ts) return;
+  const question = (event.text ?? "").replace(/<@[A-Z0-9]+>/g, "").trim();
+  if (question === "") return;
+  // В канале отвечаем в треде, в личке — в том же треде, если он есть.
+  const threadTs = direct ? event.thread_ts : (event.thread_ts ?? event.ts);
+  const role = roleFor(event.user);
+  if (!role) {
+    await post(event.channel, "У меня пока нет разрешения отвечать вам. Доступ выдаёт Stanislav.", threadTs);
+    return;
+  }
+  const key = `${event.channel}:${event.thread_ts ?? (direct ? "im" : event.ts)}`;
+  const history = threads.get(key) ?? [];
+  try {
+    const result = await answer(question, history, role, `slack:${event.user}`, model);
+    await post(event.channel, result.text, threadTs);
+    // Помним только вопросы и ответы, без промежуточных вызовов: цифры каждый раз берутся заново.
+    threads.set(key, [...history, { role: "user", content: question }, { role: "assistant", content: result.text }].slice(-12) as Turn[]);
+    if (threads.size > 500) threads.delete(threads.keys().next().value as string);
+  } catch (error) {
+    console.error("scout:", error instanceof Error ? error.message : error);
+    await post(event.channel, "Не получилось ответить: сбой при обращении к модели или к данным. Разработчик увидит это в логах.", threadTs);
+  }
+}
+
+export function startScout(): void {
+  const botToken = env("SCOUT_BOT_TOKEN");
+  const appToken = env("SCOUT_APP_TOKEN");
+  const model = claudeModel();
+  if (botToken === "" || appToken === "" || !model) {
+    console.log("scout: не запущен — нужны SCOUT_BOT_TOKEN, SCOUT_APP_TOKEN и ANTHROPIC_API_KEY");
+    return;
+  }
+  const post = async (channel: string, text: string, threadTs?: string) => {
+    await slack("chat.postMessage", botToken, { channel, text: text.slice(0, 3900), thread_ts: threadTs, unfurl_links: false });
+  };
+  const connect = async () => {
+    try {
+      const opened = await slack("apps.connections.open", appToken, {});
+      const socket = new WebSocket(String(opened.url));
+      socket.addEventListener("open", () => console.log("scout: на связи со Slack"));
+      socket.addEventListener("message", (message) => {
+        const envelope = JSON.parse(String(message.data)) as { type?: string; envelope_id?: string; payload?: { event_id?: string; event?: SlackEvent } };
+        if (envelope.type === "disconnect") return socket.close();
+        if (envelope.envelope_id) socket.send(JSON.stringify({ envelope_id: envelope.envelope_id }));
+        const event = envelope.payload?.event;
+        const id = envelope.payload?.event_id;
+        if (envelope.type !== "events_api" || !event || !id || seen.has(id)) return;
+        seen.add(id);
+        if (seen.size > 2000) seen.delete(seen.values().next().value as string);
+        void handleEvent(event, model, post).catch((error) => console.error("scout:", error instanceof Error ? error.message : error));
+      });
+      socket.addEventListener("close", () => setTimeout(connect, 3_000));
+      socket.addEventListener("error", () => socket.close());
+    } catch (error) {
+      console.error("scout: нет связи со Slack —", error instanceof Error ? error.message : error);
+      setTimeout(connect, 30_000);
+    }
+  };
+  void connect();
+}
