@@ -53,6 +53,10 @@ const QUERIES: Record<string, Query> = {
       revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community' and site = 'COM'",
     },
   },
+  community_spend: {
+    source: "community_daily",
+    sql: { spend: "select (select coalesce(sum(spend_eur), 0) from community_facts_daily where date between $1 and $2) + (select coalesce(sum(amount_eur), 0) from service_invoices where scope like 'community%' and date between $1 and $2) as v" },
+  },
   tg_joins: { source: "tg_joins", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },
 };
 
