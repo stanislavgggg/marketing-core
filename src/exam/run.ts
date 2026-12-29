@@ -16,8 +16,13 @@ export const judgeWithSdk: Judge = async (question, answer, requirement) => {
     if (message.type === "result" && message.subtype === "success") text = message.result.trim();
   }
   const [first, ...rest] = text.split("\n");
-  return { ok: /^\s*да\b/i.test(first ?? ""), why: rest.join(" ").trim().slice(0, 300) || (first ?? "").slice(0, 300) };
+  return { ok: parseVerdict(first ?? ""), why: rest.join(" ").trim().slice(0, 300) || (first ?? "").slice(0, 300) };
 };
+
+/** «ДА», «Да.», «**ДА**» — да; всё остальное — нет. Граница слова \\b в JavaScript кириллицу не понимает. */
+export function parseVerdict(line: string): boolean {
+  return /^[\s*_«"'`]*да(?![а-яёa-z])/i.test(line);
+}
 
 export async function examine(question: Question, ask: Ask, judge: Judge, today: string): Promise<{ ok: boolean; reasons: string[]; answer: string; tools: string[]; ms: number }> {
   const started = Date.now();

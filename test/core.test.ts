@@ -9,7 +9,7 @@ import { handleMcp, roleForKey } from "../src/mcp.js";
 import { asRows, mapEarnings, undouble } from "../src/connectors/voonix.js";
 import { gradeByCode, hasNumber, numbersIn } from "../src/exam/grade.js";
 import { QUESTIONS } from "../src/exam/questions.js";
-import { examine, runExam } from "../src/exam/run.js";
+import { examine, parseVerdict, runExam } from "../src/exam/run.js";
 import { answer, type Model } from "../src/scout.js";
 import { handleEvent, roleFor, type Ask } from "../src/slack-bot.js";
 import { toZodShape } from "../src/scout-sdk.js";
@@ -143,9 +143,9 @@ test("метрика отвечает из главного источника �
 
   // В Keitaro по той же кампании 139 регистраций: расхождение больше допуска.
   const run = await startRun("keitaro");
-  await loadRows({ sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: [] }, run, [{ row_key: "2026-12-05|1", date: "2026-12-05", campaign_id: 1, campaign: "max - pwa", clicks: 900, regs: 139 }, { row_key: "2026-12-05|2", date: "2026-12-05", campaign_id: 2, campaign: "Не из Daily", clicks: 100, regs: 50 }], null);
+  await loadRows({ sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: [] }, run, [{ row_key: "2026-12-05|1", date: "2026-12-05", campaign_id: 1, campaign: "max - pwa", clicks: 900, regs: 139 }, { row_key: "2026-12-05|2", date: "2026-12-05", campaign_id: 2, campaign: "Не из Daily", clicks: 100, regs: 50 }, { row_key: "2026-12-06|1", date: "2026-12-06", campaign_id: 1, campaign: "max - pwa", clicks: 0, regs: 0 }], null);
   await finishRun(run, true, { read: 2 }, "ok");
-  [regs] = await answerMetric("regs", "media_buying", "2026-12-01", "2026-12-31");
+  [regs] = await answerMetric("regs", "media_buying", "2026-12-05", "2026-12-06", "2026-12-29");
   assert.equal(regs.value, 100);
   assert.deepEqual([regs.check?.value, regs.check?.difference, regs.check?.verdict], [139, -39, "расходится"]);
 
@@ -221,9 +221,9 @@ test("комьюнити: главный источник Voonix, таблица
   const c = await startRun("community_daily");
   await loadRows({ sourceId: "community_daily", table: "community_facts_daily", dateColumn: "date", tracked: [] }, c, [{ row_key: "2026-12-22|LUCKY GURU", date: "2026-12-22", community: "LUCKY GURU", geo: "LT", regs: 230, ftd: 15, revenue_eur: 1663 }], null);
   await finishRun(c, true, {}, "ok");
-  const [regs] = await answerMetric("regs", "community", "2026-12-22", "2026-12-28");
+  const [regs] = await answerMetric("regs", "community", "2026-12-22", "2026-12-22", "2026-12-29");
   assert.deepEqual([regs.value, regs.source, regs.check?.value, regs.check?.compared_with?.value, regs.check?.verdict], [325, "voonix_community", 230, 230, "сходится"]);
-  const [ftd] = await answerMetric("ftd", "community", "2026-12-22", "2026-12-28");
+  const [ftd] = await answerMetric("ftd", "community", "2026-12-22", "2026-12-22", "2026-12-29");
   assert.deepEqual([ftd.value, ftd.check?.difference, ftd.check?.verdict], [28, 2, "расходится"]);
 });
 
@@ -295,6 +295,8 @@ test("экзамен: числа читаются в любой записи, э
   assert.ok(numbersIn("28 800 € и 159 FTD").includes(28800));
   assert.deepEqual(gradeByCode("FTD 60, источник Voonix", { numbers: [60, [1, 2]], mentions: [/voonix/i], forbids: [/keitaro/i] }), ["нет числа 1 или 2"]);
 
+  assert.deepEqual(["ДА", "Да.", "**ДА**", "да, выполнено", "НЕТ", "Дальше неясно", ""].map(parseVerdict), [true, true, true, true, false, false, false]);
+
   // Каждый эталон методички вычисляется на текущей базе без ошибок.
   for (const q of QUESTIONS) await q.expect("2026-12-29");
   assert.ok(new Set(QUESTIONS.map((q) => q.id)).size === QUESTIONS.length && QUESTIONS.length >= 25);
@@ -310,4 +312,19 @@ test("экзамен: числа читаются в любой записи, э
   const first = await runExam("t1:D01,K03", async (question) => ({ text: question.includes("январь") ? "159 FTD и 28 800 €" : "не знаю", tools: ["get_kpi_progress"] }), judge, "2026-12-29");
   assert.deepEqual(first, { total: 2, passed: 1 });
   assert.equal(await runExam("t1:D01,K03", async () => ({ text: "", tools: [] }), judge, "2026-12-29"), null, "прогон с той же меткой не повторяется");
+});
+
+test("период, который источник покрывает не целиком, не выдаётся за полный и не считается расхождением", async () => {
+  await sql("delete from voonix_facts_daily");
+  await sql("delete from community_facts_daily");
+  const v = await startRun("voonix");
+  await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, v, mapEarnings([25, 26, 27, 28, 29, 30].map((d) => ({ date: `2026-11-${d}`, site_id: 9, site_name: "COM", site_group: "Community", campaignid: 1, campaign_label: "x", signups: 5, FTD: 3, total_income: 10 }))), null);
+  await finishRun(v, true, {}, "ok");
+  const c = await startRun("community_daily");
+  await loadRows({ sourceId: "community_daily", table: "community_facts_daily", dateColumn: "date", tracked: [] }, c, [1, 10, 20, 30].map((d) => ({ row_key: `2026-11-${d}|A`, date: `2026-11-${String(d).padStart(2, "0")}`, community: "A", geo: "LT", regs: 20, ftd: 15, revenue_eur: 100 })), null);
+  await finishRun(c, true, {}, "ok");
+  const [nov] = await answerMetric("ftd", "community", "2026-11-01", "2026-11-30", "2026-12-29");
+  assert.deepEqual([nov.value, nov.coverage?.from, nov.coverage?.covers_period, nov.check?.verdict], [18, "2026-11-25", false, "период покрыт не полностью, сверка невозможна"]);
+  const [tail] = await answerMetric("ftd", "community", "2026-11-25", "2026-11-30", "2026-12-29");
+  assert.deepEqual([tail.value, tail.coverage?.covers_period], [18, true]);
 });

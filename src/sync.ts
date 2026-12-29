@@ -111,3 +111,28 @@ export async function dueSources(): Promise<string[]> {
   );
   return rows.map((r) => r.id);
 }
+
+/**
+ * История Voonix. Обычная загрузка держит свежими последние 35 дней; всё, что раньше, догружается один раз,
+ * кусками по четыре недели назад от самой ранней даты в базе, пока не дойдём до VOONIX_HISTORY_FROM.
+ */
+export async function backfillVoonix(): Promise<void> {
+  const target = env("VOONIX_HISTORY_FROM", "2026-01-01");
+  const day = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10);
+  const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  for (let guard = 0; guard < 60; guard += 1) {
+    const lo = (await sql<{ lo: unknown }>("select min(date) as lo from voonix_facts_daily"))[0]?.lo;
+    if (!lo) return; // сначала должна пройти обычная загрузка
+    const first = day(lo);
+    if (first <= target) return;
+    const to = shift(first, -1);
+    const from = shift(to, -27) < target ? target : shift(to, -27);
+    const rows = await fetchVoonix(from, to);
+    const runId = await startRun("voonix");
+    const result = await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, runId, rows, { from, to });
+    await finishRun(runId, true, result, `история ${from} — ${to}: прочитано ${result.read}`);
+    console.log(`voonix история ${from} — ${to}: ${result.read} строк`);
+    // Пустой кусок значит, что раньше в Voonix ничего нет: отмечать нечем, поэтому останавливаемся.
+    if (rows.length === 0 || !rows.some((r) => String(r.date) <= shift(from, 6))) return;
+  }
+}
