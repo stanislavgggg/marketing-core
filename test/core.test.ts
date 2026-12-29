@@ -8,7 +8,8 @@ import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
 import { asRows, mapEarnings, undouble } from "../src/connectors/voonix.js";
 import { answer, type Model } from "../src/scout.js";
-import { handleEvent, roleFor } from "../src/slack-bot.js";
+import { handleEvent, roleFor, type Ask } from "../src/slack-bot.js";
+import { toZodShape } from "../src/scout-sdk.js";
 import { answerMetric } from "../src/metrics.js";
 
 after(closeDb);
@@ -269,11 +270,18 @@ test("Scout: цифра берётся из инструмента, чужим �
   assert.deepEqual([roleFor("UDEV"), roleFor("UBOSS"), roleFor("UNOBODY"), roleFor("")], ["developer", "viewer", null, null]);
   const posts: [string, string, string | undefined][] = [];
   const post = async (channel: string, text: string, thread?: string) => void posts.push([channel, text, thread]);
-  await handleEvent({ type: "app_mention", user: "UBOSS", channel: "C1", ts: "10.1", text: "<@UBOT> как идёт план по FTD?" }, model, post);
-  await handleEvent({ type: "message", channel_type: "im", user: "UNOBODY", channel: "D1", ts: "10.2", text: "дай цифры" }, model, post);
-  await handleEvent({ type: "message", channel_type: "im", bot_id: "B1", user: "UBOSS", channel: "D1", ts: "10.3", text: "эхо" }, model, post);
-  await handleEvent({ type: "message", channel_type: "channel", user: "UBOSS", channel: "C1", ts: "10.4", text: "разговор не с ботом" }, model, post);
+  const ask: Ask = (q, h, r, a) => answer(q, h, r, a, model, "2026-12-29");
+  await handleEvent({ type: "app_mention", user: "UBOSS", channel: "C1", ts: "10.1", text: "<@UBOT> как идёт план по FTD?" }, ask, post);
+  await handleEvent({ type: "message", channel_type: "im", user: "UNOBODY", channel: "D1", ts: "10.2", text: "дай цифры" }, ask, post);
+  await handleEvent({ type: "message", channel_type: "im", bot_id: "B1", user: "UBOSS", channel: "D1", ts: "10.3", text: "эхо" }, ask, post);
+  await handleEvent({ type: "message", channel_type: "channel", user: "UBOSS", channel: "C1", ts: "10.4", text: "разговор не с ботом" }, ask, post);
   assert.deepEqual(posts.map((p) => [p[0], p[2]]), [["C1", "10.1"], ["D1", undefined]]);
   assert.equal(posts[0][1], "FTD COM: 60 из 77");
   assert.match(posts[1][1], /нет разрешения/);
+
+  // Схемы инструментов для агента: обязательные поля, перечисления, числа.
+  const shape = toZodShape({ required: ["from"], properties: { from: { type: "string" }, group_by: { type: "string", enum: ["geo", "month"] }, days: { type: "number" } } });
+  assert.ok(shape.from.safeParse("2026-12-01").success && !shape.from.safeParse(undefined).success);
+  assert.ok(shape.group_by.safeParse(undefined).success && shape.group_by.safeParse("geo").success && !shape.group_by.safeParse("week").success);
+  assert.ok(shape.days.safeParse(7).success && !shape.days.safeParse("7").success);
 });

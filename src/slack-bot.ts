@@ -1,4 +1,5 @@
-import { answer, claudeModel, type Model, type Turn } from "./scout.js";
+import { answer, claudeModel, type Turn } from "./scout.js";
+import { answerWithSdk } from "./scout-sdk.js";
 import type { Role } from "./mcp.js";
 
 /**
@@ -28,7 +29,10 @@ export function roleFor(user: string): Role | null {
 const threads = new Map<string, Turn[]>();
 const seen = new Set<string>();
 
-export async function handleEvent(event: SlackEvent, model: Model, post: (channel: string, text: string, threadTs?: string) => Promise<void>): Promise<void> {
+/** Тот, кто отвечает на вопрос: модель через API или агент по токену подписки. */
+export type Ask = (question: string, history: Turn[], role: Role, actor: string) => Promise<{ text: string; tools: string[] }>;
+
+export async function handleEvent(event: SlackEvent, ask: Ask, post: (channel: string, text: string, threadTs?: string) => Promise<void>): Promise<void> {
   const direct = event.type === "message" && event.channel_type === "im";
   if (!(direct || event.type === "app_mention")) return;
   if (event.bot_id || event.subtype || !event.user || !event.channel || !event.ts) return;
@@ -44,7 +48,7 @@ export async function handleEvent(event: SlackEvent, model: Model, post: (channe
   const key = `${event.channel}:${event.thread_ts ?? (direct ? "im" : event.ts)}`;
   const history = threads.get(key) ?? [];
   try {
-    const result = await answer(question, history, role, `slack:${event.user}`, model);
+    const result = await ask(question, history, role, `slack:${event.user}`);
     await post(event.channel, result.text, threadTs);
     // Помним только вопросы и ответы, без промежуточных вызовов: цифры каждый раз берутся заново.
     threads.set(key, [...history, { role: "user", content: question }, { role: "assistant", content: result.text }].slice(-12) as Turn[]);
@@ -58,11 +62,15 @@ export async function handleEvent(event: SlackEvent, model: Model, post: (channe
 export function startScout(): void {
   const botToken = env("SCOUT_BOT_TOKEN");
   const appToken = env("SCOUT_APP_TOKEN");
+  // Ключ API имеет приоритет; без него работаем по токену подписки через Agent SDK.
   const model = claudeModel();
-  if (botToken === "" || appToken === "" || !model) {
-    console.log("scout: не запущен — нужны SCOUT_BOT_TOKEN, SCOUT_APP_TOKEN и ANTHROPIC_API_KEY");
+  const byToken = env("CLAUDE_CODE_OAUTH_TOKEN") !== "";
+  if (botToken === "" || appToken === "" || (!model && !byToken)) {
+    console.log("scout: не запущен — нужны SCOUT_BOT_TOKEN, SCOUT_APP_TOKEN и один из двух: CLAUDE_CODE_OAUTH_TOKEN или ANTHROPIC_API_KEY");
     return;
   }
+  const ask: Ask = model ? (question, history, role, actor) => answer(question, history, role, actor, model) : answerWithSdk;
+  console.log(`scout: модель подключена ${model ? "по ключу API" : "по токену подписки"}`);
   const post = async (channel: string, text: string, threadTs?: string) => {
     await slack("chat.postMessage", botToken, { channel, text: text.slice(0, 3900), thread_ts: threadTs, unfurl_links: false });
   };
@@ -80,7 +88,7 @@ export function startScout(): void {
         if (envelope.type !== "events_api" || !event || !id || seen.has(id)) return;
         seen.add(id);
         if (seen.size > 2000) seen.delete(seen.values().next().value as string);
-        void handleEvent(event, model, post).catch((error) => console.error("scout:", error instanceof Error ? error.message : error));
+        void handleEvent(event, ask, post).catch((error) => console.error("scout:", error instanceof Error ? error.message : error));
       });
       socket.addEventListener("close", () => setTimeout(connect, 3_000));
       socket.addEventListener("error", () => socket.close());
