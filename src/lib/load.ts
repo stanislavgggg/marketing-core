@@ -53,15 +53,32 @@ export async function loadRows(spec: LoadSpec, runId: number, rows: Row[], windo
     existing.set(String(row.row_key), row);
   }
 
+  // Новые строки копим и вставляем пачками: построчная вставка десятков тысяч строк идёт минутами.
+  const fresh: Row[] = [];
+  const flush = async () => {
+    for (let offset = 0; offset < fresh.length; offset += 200) {
+      const chunk = fresh.slice(offset, offset + 200);
+      const columns = Object.keys(chunk[0]).map(ident);
+      const params: unknown[] = [];
+      const values = chunk.map((row) => `(${columns.map((c) => `$${params.push(row[c] ?? null)}`).join(", ")})`);
+      await sql(`insert into ${table} (${columns.join(", ")}) values ${values.join(", ")}`, params);
+    }
+    result.inserted += fresh.length;
+    fresh.length = 0;
+  };
+  const shape = rows.length > 0 ? Object.keys(rows[0]).join(",") : "";
+
   for (const row of rows) {
     if (seen.has(row.row_key)) throw new Error(`повтор ключа ${row.row_key} в ${table}: коннектор должен отдавать уникальные ключи`);
     seen.add(row.row_key);
+    if (Object.keys(row).join(",") !== shape) throw new Error(`строка ${row.row_key} в ${table} отличается набором колонок от первой`);
     const columns = Object.keys(row).map(ident);
-    const old = existing.get(row.row_key) ?? (window ? (await sql<Record<string, unknown>>(`select * from ${table} where row_key = $1`, [row.row_key]))[0] : undefined);
+    // Строку, которой нет среди прочитанных, ищем в базе отдельно, только если её дата вне окна.
+    const rowDate = dateCol ? dateOnly(row[dateCol]) : null;
+    const outside = window !== null && (rowDate === null || rowDate < window.from || rowDate > window.to);
+    const old = existing.get(row.row_key) ?? (outside ? (await sql<Record<string, unknown>>(`select * from ${table} where row_key = $1`, [row.row_key]))[0] : undefined);
     if (!old) {
-      const placeholders = columns.map((_, i) => `$${i + 1}`).join(", ");
-      await sql(`insert into ${table} (${columns.join(", ")}) values (${placeholders})`, columns.map((c) => row[c]));
-      result.inserted += 1;
+      fresh.push(row);
       continue;
     }
     const diffs = spec.tracked.filter((field) => field in row && !same(old[field], row[field]));
@@ -76,6 +93,7 @@ export async function loadRows(spec: LoadSpec, runId: number, rows: Row[], windo
     }
     result.changed += 1;
   }
+  await flush();
 
   // Строка была в окне и пропала из источника: её удалили или исправили ключевые поля.
   if (window && dateCol) {
