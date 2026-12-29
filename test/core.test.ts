@@ -151,7 +151,7 @@ test("метрика отвечает из главного источника �
 
 test("Voonix: пустые строки отбрасываются, повторы складываются, форма ответа любая", () => {
   const rows = [
-    { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_01", campaignid: 11, campaignname: "LG TG", advertiser: "Admiral", clicks: 40, signups: 5, FTD: 2, deposit_value: "150.5", total_income: "80.256" },
+    { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", site_group: "Community", campaignkey: "lg_tg_01", campaignid: 11, campaignname: "LG TG", advertiser: 76, advertiser_name: "Admiral", clicks: 40, signups: 5, FTD: 2, deposit_value: "150.5", total_income: "80.256" },
     { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_01", campaignid: 11, campaignname: "LG TG", advertiser: "Admiral", clicks: 10, signups: 1, FTD: 0, deposit_value: 0, total_income: 0 },
     { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_02", campaignid: 12, advertiser: "CBET", clicks: 0, signups: 0, FTD: 0, deposit_value: 0, total_income: 0 },
     { date: "not a date", clicks: 5 },
@@ -159,6 +159,7 @@ test("Voonix: пустые строки отбрасываются, повтор
   for (const body of [rows, { data: rows }, { data: { a: rows.slice(0, 2), b: rows.slice(2) } }]) {
     const mapped = mapEarnings(asRows(body));
     assert.equal(mapped.length, 1);
+    assert.deepEqual([mapped[0].site_group, mapped[0].advertiser], ["Community", "Admiral"]);
     assert.deepEqual([mapped[0].tracker, mapped[0].clicks, mapped[0].regs, mapped[0].ftd, mapped[0].deposits_eur, mapped[0].revenue_eur], ["lg_tg_01", 50, 6, 2, 150.5, 80.26]);
   }
   assert.deepEqual(asRows(null), []);

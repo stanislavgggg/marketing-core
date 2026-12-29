@@ -35,15 +35,13 @@ const QUERIES: Record<string, Query> = {
       subscribers_change: "select sum(delta_subs) as v from community_facts_daily where date between $1 and $2",
     },
   },
-  // Voonix общий на всю компанию. К комьюнити относятся только трекеры из справочника tracker_map,
-  // поэтому, пока справочник пуст, сверять с Voonix нельзя.
+  // Voonix общий на всю компанию. К комьюнити относится группа сайтов «Community» (COM и MAIL).
   voonix: {
     source: "voonix",
-    ready: "select 1 from tracker_map limit 1",
     sql: {
-      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
-      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
-      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
+      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community'",
+      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community'",
+      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community'",
     },
   },
   tg_joins: { source: "tg_joins", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },

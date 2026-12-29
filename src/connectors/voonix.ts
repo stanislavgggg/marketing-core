@@ -71,7 +71,7 @@ export function mapEarnings(raw: Json[]): Row[] {
       for (const [name, value] of Object.entries(fact)) seen[name] = money(Number(seen[name]) + value);
       continue;
     }
-    byKey.set(key, { row_key: key, date, site, tracker, advertiser: advertiser.slice(0, 200), campaign: campaign.slice(0, 200), ...fact });
+    byKey.set(key, { row_key: key, date, site, site_group: text(row.site_group), tracker, advertiser: advertiser.slice(0, 200), campaign: campaign.slice(0, 200), ...fact });
   }
   return [...byKey.values()];
 }
