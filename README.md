@@ -24,7 +24,7 @@
 | `community_daily` | TG Communities Everyday → `_auto_data` | `community_facts_daily` | готов, на реальных данных не проверен |
 | `tg_joins` | TG Tracker — Joins | `tg_joins_daily` | готов, на реальных данных не проверен |
 | `mailchimp` | Mailchimp | `mailchimp_audience_daily`, `mailchimp_campaigns` | готов, на реальных данных не проверен |
-| `voonix` | Voonix | `voonix_facts_daily` | выключен: коннектор переносится из marketing-brain |
+| `voonix` | Voonix | `voonix_facts_daily` | через шлюз компании, окно 35 дней |
 
 Расписание, срок устаревания и глубина перечитывания каждого источника лежат в таблице `sources`.
 

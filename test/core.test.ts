@@ -6,6 +6,7 @@ import { parseDate, parseMbDaily, parseNumber, parseSpendModel, StructureError }
 import { closeDb, sql } from "../src/lib/db.js";
 import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
+import { asRows, mapEarnings } from "../src/connectors/voonix.js";
 import { answerMetric } from "../src/metrics.js";
 
 after(closeDb);
@@ -83,6 +84,7 @@ test("проверки: пропущенный месяц, разное напи
   await sql("delete from mb_facts_daily");
   const rows = parseMbDaily([HEAD, line("10/01/2026", "RoyalPartners", "$1", "1", "0", "$0"), line("10/03/2026", "Royal Partners", "$1", "1", "0", "$0")]).rows;
   await loadRows({ sourceId: "mb_daily", table: "mb_facts_daily", dateColumn: "date", tracked: [] }, await startRun("mb_daily"), rows, null);
+  await sql("update sources set enabled = false where id = 'voonix'");
   await runChecks("2026-03-12");
   const issues = await sql<{ check_kind: string; actual: string; source_id: string | null }>("select check_kind, actual, source_id from data_issues where status = 'open'");
   const has = (kind: string, text: string) => issues.some((i) => i.check_kind === kind && i.actual.includes(text));
@@ -90,6 +92,7 @@ test("проверки: пропущенный месяц, разное напи
   assert.ok(has("new_value", "RoyalPartners"), "разное написание найдено");
   assert.ok(issues.some((i) => i.check_kind === "freshness" && i.source_id === "keitaro"), "источник без загрузок помечен");
   assert.ok(!issues.some((i) => i.source_id === "voonix"), "выключенный источник не проверяется");
+  await sql("update sources set enabled = true where id = 'voonix'");
 });
 
 test("проблема открывается один раз и закрывается, когда исчезла", async () => {
@@ -144,4 +147,19 @@ test("метрика отвечает из главного источника �
   const [clicks] = await answerMetric("clicks", "media_buying", "2026-12-01", "2026-12-31");
   assert.deepEqual([clicks.value, clicks.source, clicks.check], [1000, "keitaro", null]);
   await assert.rejects(answerMetric("subscribers_change", "media_buying", "2026-12-01", "2026-12-31"));
+});
+
+test("Voonix: пустые строки отбрасываются, повторы складываются, форма ответа любая", () => {
+  const rows = [
+    { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_01", campaignid: 11, campaignname: "LG TG", advertiser: "Admiral", clicks: 40, signups: 5, FTD: 2, deposit_value: "150.5", total_income: "80.256" },
+    { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_01", campaignid: 11, campaignname: "LG TG", advertiser: "Admiral", clicks: 10, signups: 1, FTD: 0, deposit_value: 0, total_income: 0 },
+    { date: "2026-12-05", site_id: 7, site_name: "LuckyGuru TG", campaignkey: "lg_tg_02", campaignid: 12, advertiser: "CBET", clicks: 0, signups: 0, FTD: 0, deposit_value: 0, total_income: 0 },
+    { date: "not a date", clicks: 5 },
+  ];
+  for (const body of [rows, { data: rows }, { data: { a: rows.slice(0, 2), b: rows.slice(2) } }]) {
+    const mapped = mapEarnings(asRows(body));
+    assert.equal(mapped.length, 1);
+    assert.deepEqual([mapped[0].tracker, mapped[0].clicks, mapped[0].regs, mapped[0].ftd, mapped[0].deposits_eur, mapped[0].revenue_eur], ["lg_tg_01", 50, 6, 2, 150.5, 80.26]);
+  }
+  assert.deepEqual(asRows(null), []);
 });

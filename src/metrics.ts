@@ -1,6 +1,6 @@
 import { sql } from "./lib/db.js";
 
-type Query = { source: string; sql: Partial<Record<string, string>> };
+type Query = { source: string; ready?: string; sql: Partial<Record<string, string>> };
 
 /**
  * Как каждая метрика считается в каждом источнике. $1 и $2 — границы периода включительно.
@@ -35,12 +35,15 @@ const QUERIES: Record<string, Query> = {
       subscribers_change: "select sum(delta_subs) as v from community_facts_daily where date between $1 and $2",
     },
   },
+  // Voonix общий на всю компанию. К комьюнити относятся только трекеры из справочника tracker_map,
+  // поэтому, пока справочник пуст, сверять с Voonix нельзя.
   voonix: {
     source: "voonix",
+    ready: "select 1 from tracker_map limit 1",
     sql: {
-      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2",
-      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2",
-      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2",
+      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
+      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
+      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and lower(tracker) in (select lower(tracker) from tracker_map)",
     },
   },
   tg_joins: { source: "tg_joins", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },
@@ -59,6 +62,8 @@ async function value(queryName: string, metric: string, from: string, to: string
 async function loaded(queryName: string): Promise<boolean> {
   const source = QUERIES[queryName]?.source;
   if (!source) return false;
+  const ready = QUERIES[queryName].ready;
+  if (ready && (await sql(ready)).length === 0) return false;
   return (await sql("select 1 from sync_runs where source_id = $1 and ok limit 1", [source])).length > 0;
 }
 

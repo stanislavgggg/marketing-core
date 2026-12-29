@@ -4,6 +4,7 @@ import { finishRun, loadRows, startRun, type LoadResult, type LoadSpec, type Row
 import { raiseIssue, resolveIssues } from "./checks.js";
 import { fetchKeitaro } from "./connectors/keitaro.js";
 import { fetchAudiences, fetchCampaigns } from "./connectors/mailchimp.js";
+import { fetchVoonix } from "./connectors/voonix.js";
 import { readSheet } from "./connectors/sheets.js";
 import { parseCommunityAuto, parseMbDaily, parseSpendModel, parseTgJoins, StructureError, type Parsed } from "./connectors/sheets-parse.js";
 
@@ -38,6 +39,9 @@ export const CONNECTORS: Record<string, Connector> = {
   tg_joins: sheet("tg_joins", "tg_joins_daily", "SHEET_TG_TRACKER", "1aBzdS1PuhWR1rqbd0EqGR4sj7SgZy3-E_5bA36Mb9eI", "TG Joins!A1:F", parseTgJoins, ["joins", "left_count"]),
   keitaro: async (window) => [
     { spec: { sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: ["clicks", "unique_clicks", "regs", "deposits", "revenue", "cost"] }, rows: await fetchKeitaro(window.from, window.to), window },
+  ],
+  voonix: async (window) => [
+    { spec: { sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: ["clicks", "regs", "ftd", "deposits_eur", "revenue_eur"] }, rows: await fetchVoonix(window.from, window.to), window },
   ],
   mailchimp: async (window) => [
     { spec: { sourceId: "mailchimp", table: "mailchimp_audience_daily", dateColumn: "date", tracked: ["members", "unsubscribed", "cleaned"] }, rows: await fetchAudiences(window.to), window: { from: window.to, to: window.to } },
