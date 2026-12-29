@@ -162,6 +162,37 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: "get_voonix",
+    description: "Результаты по данным Voonix: клики, регистрации, FTD, депозиты и доход в EUR. Умеет делить комьюнити по проектам и типам активности (Telegram, рассылки) через справочник названий трекеров. Итоговые цифры по веткам брать через get_metric; этот инструмент — для разбивки.",
+    roles: ["viewer", "developer"],
+    inputSchema: {
+      type: "object",
+      required: ["from", "to"],
+      properties: {
+        ...period,
+        group_by: { type: "string", enum: ["project", "activity_type", "site", "site_group", "advertiser", "tracker", "month", "total"] },
+        site_group: { type: "string", description: "Группа сайтов в Voonix. «Community» — ветка комьюнити (по умолчанию), «all» — вся компания." },
+      },
+    },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(
+        args,
+        { total: "'все'", project: "coalesce(nullif(p.project, ''), '(нет в справочнике)')", activity_type: "coalesce(nullif(p.activity_type, ''), '(нет в справочнике)')", site: "v.site", site_group: "v.site_group", advertiser: "v.advertiser", tracker: "v.label", month: "to_char(v.date, 'YYYY-MM')" },
+        "project",
+      );
+      const siteGroup = String(args.site_group ?? "Community");
+      const rows = await sql(
+        `select ${group} as key, sum(v.clicks) as clicks, sum(v.regs) as regs, sum(v.ftd) as ftd, round(sum(v.deposits_eur), 2) as deposits_eur, round(sum(v.revenue_eur), 2) as revenue_eur
+         from voonix_facts_daily v left join tracker_projects p on p.name_key = lower(v.label)
+         where v.date between $1 and $2 and ($3 = 'all' or v.site_group = $3)
+         group by 1 order by sum(v.revenue_eur) desc limit 200`,
+        [from, to, siteGroup],
+      );
+      return { period: { from, to }, site_group: siteGroup, rows, data_status: await dataStatus(["voonix", "tracker_naming"]) };
+    },
+  },
+  {
     name: "get_recent_changes",
     description: "Что изменилось в уже загруженных данных задним числом: какая цифра, за какую дату, было и стало.",
     roles: ["viewer", "developer"],

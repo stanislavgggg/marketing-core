@@ -185,11 +185,65 @@ async function checkReconcile(today: string): Promise<void> {
   await resolveIssues(null, ["reconcile"], active);
 }
 
+/** Справочник названий: трекеры комьюнити в Voonix без проекта и названия, у которых проектов несколько. */
+async function checkTrackerDirectory(today: string): Promise<void> {
+  if ((await sql("select 1 from tracker_directory limit 1")).length === 0) return;
+  const since = new Date(Date.parse(today) - 35 * 86_400_000).toISOString().slice(0, 10);
+  const unknown = await sql<{ label: string; site: string; regs: number | string; ftd: number | string; revenue: number | string }>(
+    `select v.label, min(v.site) as site, sum(v.regs) as regs, sum(v.ftd) as ftd, round(sum(v.revenue_eur), 2) as revenue
+     from voonix_facts_daily v left join tracker_projects p on p.name_key = lower(v.label)
+     where v.site_group = 'Community' and v.date >= $1 and p.name_key is null
+     group by v.label having sum(v.regs) > 0 or sum(v.ftd) > 0 or sum(v.revenue_eur) <> 0
+     order by sum(v.regs) desc, sum(v.revenue_eur) desc`,
+    [since],
+  );
+  const active: string[] = [];
+  if (unknown.length > 0) {
+    const regs = unknown.reduce((a, r) => a + Number(r.regs), 0);
+    const ftd = unknown.reduce((a, r) => a + Number(r.ftd), 0);
+    active.push(
+      await raiseIssue({
+        sourceId: "voonix",
+        kind: "new_value",
+        severity: "warning",
+        // Отпечаток зависит от набора названий: появился новый трекер — придёт новое сообщение.
+        key: `unmapped:${unknown.map((r) => r.label.toLowerCase()).sort().join(",")}`.slice(0, 400),
+        title: "Voonix: трекеры комьюнити, которых нет в справочнике названий",
+        expected: "каждый трекер с результатом записан в COM Tracker naming",
+        actual: `${unknown.length} названий за 35 дней: ${regs} регистраций, ${ftd} FTD без проекта. Крупнейшие: ${unknown.slice(0, 5).map((r) => `${r.label || "(без названия)"} — ${r.regs} рег.`).join("; ")}`,
+        details: { trackers: unknown.slice(0, 50) },
+      }),
+    );
+  }
+  await resolveIssues("voonix", ["new_value"], active);
+
+  const mixed = await sql<{ name: string; projects: string }>(
+    "select min(voonix_name) as name, string_agg(distinct project, ' / ') as projects from tracker_directory group by lower(voonix_name) having count(distinct lower(project)) > 1 order by 1",
+  );
+  const activeDir: string[] = [];
+  if (mixed.length > 0) {
+    activeDir.push(
+      await raiseIssue({
+        sourceId: "tracker_naming",
+        kind: "new_value",
+        severity: "warning",
+        key: `mixed:${mixed.map((r) => r.name.toLowerCase()).join(",")}`.slice(0, 400),
+        title: "Справочник названий: одно название трекера записано на разные проекты",
+        expected: "у названия трекера один проект",
+        actual: mixed.slice(0, 6).map((r) => `${r.name}: ${r.projects}`).join("; "),
+        details: { names: mixed },
+      }),
+    );
+  }
+  await resolveIssues("tracker_naming", ["new_value"], activeDir);
+}
+
 export async function runChecks(today = new Date().toISOString().slice(0, 10)): Promise<{ open: number }> {
   await checkSyncs();
   await checkGaps(today);
   await checkSpellings();
   await checkReconcile(today);
+  await checkTrackerDirectory(today);
   const open = await sql<{ n: number | string }>("select count(*) as n from data_issues where status = 'open'");
   return { open: Number(open[0].n) };
 }

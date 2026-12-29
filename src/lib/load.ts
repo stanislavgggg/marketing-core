@@ -9,6 +9,8 @@ export type LoadSpec = {
   dateColumn: string | null;
   /** Колонки, изменение которых записывается в журнал изменений. */
   tracked: string[];
+  /** Источник всегда читается целиком: строки, которых в нём больше нет, удаляются и без окна дат. */
+  full?: boolean;
 };
 
 export type LoadResult = { read: number; inserted: number; changed: number; removed: number };
@@ -96,13 +98,13 @@ export async function loadRows(spec: LoadSpec, runId: number, rows: Row[], windo
   await flush();
 
   // Строка была в окне и пропала из источника: её удалили или исправили ключевые поля.
-  if (window && dateCol) {
+  if ((window && dateCol) || spec.full) {
     for (const [key, old] of existing) {
       if (seen.has(key)) continue;
       await sql(`delete from ${table} where row_key = $1`, [key]);
       await sql(
         "insert into change_log (run_id, source_id, table_name, row_key, fact_date, field, old_value, new_value) values ($1, $2, $3, $4, $5, '(строка)', 'была', null)",
-        [runId, spec.sourceId, table, key, dateOnly(old[dateCol])],
+        [runId, spec.sourceId, table, key, dateCol ? dateOnly(old[dateCol]) : null],
       );
       result.removed += 1;
     }

@@ -6,7 +6,7 @@ import { fetchKeitaro } from "./connectors/keitaro.js";
 import { fetchAudiences, fetchCampaigns } from "./connectors/mailchimp.js";
 import { fetchVoonix } from "./connectors/voonix.js";
 import { readSheet } from "./connectors/sheets.js";
-import { parseCommunityAuto, parseMbDaily, parseSpendModel, parseTgJoins, StructureError, type Parsed } from "./connectors/sheets-parse.js";
+import { parseCommunityAuto, parseMbDaily, parseSpendModel, parseTgJoins, parseTrackerNaming, StructureError, type Parsed } from "./connectors/sheets-parse.js";
 
 type Window = { from: string; to: string };
 type Batch = { spec: LoadSpec; rows: Row[]; window: Window | null; parsed?: Parsed };
@@ -37,11 +37,15 @@ export const CONNECTORS: Record<string, Connector> = {
   mb_cbet: sheet("mb_cbet", "spend_model_daily", "SHEET_CBET", "1SUCJPKVxrFUQ84l4l3Pfw5GWlMBPb7oPIyqu9yPnrwM", "LT - CBET!A1:O", (v) => parseSpendModel(v, "cbet"), ["cost_usd", "clicks", "installs"], [["cost_usd", "cost_eur"]]),
   community_daily: sheet("community_daily", "community_facts_daily", "SHEET_COMMUNITY", "18wp8NgAdFnr_G9fY64Wdz2iXwowTRakEknUrN_QGWpE", "_auto_data!A1:K", parseCommunityAuto, ["subscribers", "delta_subs", "regs", "ftd", "revenue_eur", "spend_eur"]),
   tg_joins: sheet("tg_joins", "tg_joins_daily", "SHEET_TG_TRACKER", "1aBzdS1PuhWR1rqbd0EqGR4sj7SgZy3-E_5bA36Mb9eI", "TG Joins!A1:F", parseTgJoins, ["joins", "left_count"]),
+  tracker_naming: async () => {
+    const parsed = parseTrackerNaming(await readSheet(env("SHEET_ACTIVITY_TRACKER", "1Vw3ptDkg6v_hQeAAQYpghzZ9MIU0Q311E4NgCmsE2pE"), "COM Tracker naming!A1:E"));
+    return [{ spec: { sourceId: "tracker_naming", table: "tracker_directory", dateColumn: null, tracked: ["activity_type", "project", "brand", "section"], full: true }, rows: parsed.rows, window: null, parsed }];
+  },
   keitaro: async (window) => [
     { spec: { sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: ["clicks", "unique_clicks", "regs", "deposits", "revenue", "cost"] }, rows: await fetchKeitaro(window.from, window.to), window },
   ],
   voonix: async (window) => [
-    { spec: { sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: ["clicks", "regs", "ftd", "deposits_eur", "revenue_eur"] }, rows: await fetchVoonix(window.from, window.to), window },
+    { spec: { sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: ["clicks", "regs", "ftd", "deposits_eur", "revenue_eur", "label"] }, rows: await fetchVoonix(window.from, window.to), window },
   ],
   mailchimp: async (window) => [
     { spec: { sourceId: "mailchimp", table: "mailchimp_audience_daily", dateColumn: "date", tracked: ["members", "unsubscribed", "cleaned"] }, rows: await fetchAudiences(window.to), window: { from: window.to, to: window.to } },
@@ -76,7 +80,7 @@ export async function runSource(sourceId: string): Promise<{ ok: boolean; messag
     for (const batch of batches) {
       // Пустой ответ там, где раньше были данные, — признак сбоя, а не повод всё удалить.
       const had = Number((await sql<{ n: number | string }>(`select count(*) as n from ${batch.spec.table}`))[0].n);
-      if (batch.rows.length === 0 && had > 0 && batch.window) throw new Error(`источник вернул 0 строк, а в ${batch.spec.table} их ${had}: загрузка остановлена`);
+      if (batch.rows.length === 0 && had > 0 && (batch.window || batch.spec.full)) throw new Error(`источник вернул 0 строк, а в ${batch.spec.table} их ${had}: загрузка остановлена`);
       const result = await loadRows(batch.spec, runId, batch.rows, batch.window);
       total.read += result.read;
       total.inserted += result.inserted;

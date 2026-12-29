@@ -237,3 +237,36 @@ export function parseTgJoins(values: string[][]): Parsed {
   });
   return parsed;
 }
+
+/**
+ * Лист «COM Tracker naming»: ссылка, тип активности, проект, название трекера в Voonix, бренд.
+ * Строка, где заполнена только первая ячейка, — заголовок раздела (TIPSTERS, NEWSLETTERS, TELEGRAM).
+ */
+export function parseTrackerNaming(values: string[][]): Parsed {
+  const cols = header(values, { link: ["trackers"], activity_type: ["type of activity"], project: ["project"], voonix_name: ["tracker name in voonix"], brand: ["brand name"] }, "COM Tracker naming");
+  const start = values.findIndex((row) => row.some((cell) => norm(cell).toLowerCase() === "tracker name in voonix")) + 1;
+  const rows = new Map<string, Row>();
+  const noName: string[] = [];
+  let section = "";
+  let duplicates = 0;
+  for (const line of values.slice(start)) {
+    const cell = (name: string) => norm(line[cols[name]]).replace(/\s+/g, " ");
+    const filled = line.filter((c) => norm(c) !== "").length;
+    if (filled === 0) continue;
+    if (filled === 1 && cell("link") !== "") {
+      section = cell("link");
+      continue;
+    }
+    if (cell("voonix_name") === "") {
+      noName.push(cell("link") || cell("project"));
+      continue;
+    }
+    const key = `${cell("voonix_name").toLowerCase()}|${cell("brand").toLowerCase()}|${cell("link")}`;
+    if (rows.has(key)) {
+      duplicates += 1;
+      continue;
+    }
+    rows.set(key, { row_key: key, voonix_name: cell("voonix_name"), section, activity_type: cell("activity_type"), project: cell("project"), brand: cell("brand"), link: cell("link") });
+  }
+  return { rows: [...rows.values()], skipped: noName.length > 0 ? [{ reason: "не указано название трекера в Voonix", count: noName.length, examples: noName.slice(0, 5) }] : [], duplicates };
+}

@@ -44,6 +44,12 @@ const num = (value: unknown) => {
 const text = (value: unknown) => String(value ?? "").trim();
 const money = (value: unknown) => Math.round(num(value) * 100) / 100;
 
+/** В Voonix часть названий записана дважды подряд: «TG_LT_luckyguru_TG_LT_luckyguru». Это одно и то же название. */
+export function undouble(label: string): string {
+  const half = (label.length - 1) / 2;
+  return Number.isInteger(half) && half > 0 && label[half] === "_" && label.slice(0, half) === label.slice(half + 1) ? label.slice(0, half) : label;
+}
+
 /** Строки день × сайт × трекер × рекламодатель. Вынесено отдельно, чтобы проверять без сети. */
 export function mapEarnings(raw: Json[]): Row[] {
   const byKey = new Map<string, Row>();
@@ -71,7 +77,7 @@ export function mapEarnings(raw: Json[]): Row[] {
       for (const [name, value] of Object.entries(fact)) seen[name] = money(Number(seen[name]) + value);
       continue;
     }
-    byKey.set(key, { row_key: key, date, site, site_group: text(row.site_group), tracker, advertiser: advertiser.slice(0, 200), campaign: campaign.slice(0, 200), ...fact });
+    byKey.set(key, { row_key: key, date, site, site_group: text(row.site_group), label: undouble(text(row.campaign_label) || text(row.alias ?? row.campaignalias)), tracker, advertiser: advertiser.slice(0, 200), campaign: campaign.slice(0, 200), ...fact });
   }
   return [...byKey.values()];
 }

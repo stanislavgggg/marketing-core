@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { raiseIssue, resolveIssues, runChecks } from "../src/checks.js";
 import { mapReport } from "../src/connectors/keitaro.js";
-import { parseDate, parseMbDaily, parseNumber, parseSpendModel, StructureError } from "../src/connectors/sheets-parse.js";
+import { parseDate, parseMbDaily, parseNumber, parseSpendModel, StructureError, parseTrackerNaming } from "../src/connectors/sheets-parse.js";
 import { closeDb, sql } from "../src/lib/db.js";
 import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
-import { asRows, mapEarnings } from "../src/connectors/voonix.js";
+import { asRows, mapEarnings, undouble } from "../src/connectors/voonix.js";
 import { answerMetric } from "../src/metrics.js";
 
 after(closeDb);
@@ -163,4 +163,40 @@ test("Voonix: пустые строки отбрасываются, повтор
     assert.deepEqual([mapped[0].tracker, mapped[0].clicks, mapped[0].regs, mapped[0].ftd, mapped[0].deposits_eur, mapped[0].revenue_eur], ["lg_tg_01", 50, 6, 2, 150.5, 80.26]);
   }
   assert.deepEqual(asRows(null), []);
+  assert.deepEqual([undouble("TG_LT_luckyguru_TG_LT_luckyguru"), undouble("LG_LT_email"), undouble("a_b"), undouble("")], ["TG_LT_luckyguru", "LG_LT_email", "a_b", ""]);
+});
+
+test("справочник названий: разделы, пропуски, удаление исчезнувших строк, непривязанные трекеры", async () => {
+  const sheet = [
+    ["Trackers", "Type of activity", "Project", "Tracker name in Voonix", "Brand name"],
+    ["TIPSTERS"],
+    ["https://a.example/1", "Telegram Lithuania ", "Mūsų Statymai", "LG_tipster ", "Spinko"],
+    ["https://a.example/1", "Telegram Lithuania", "Mūsų Statymai", "LG_tipster", "Spinko"],
+    ["NEWSLETTERS"],
+    ["https://a.example/2", "Newsletter Lithuania", "Casinoguru", "CG_LT_email", "Rollcasino"],
+    ["https://a.example/3", "Newsletter Lithuania", "Casinoguru", "", "Pike"],
+  ];
+  const parsed = parseTrackerNaming(sheet);
+  assert.deepEqual([parsed.rows.length, parsed.duplicates, parsed.skipped[0]?.count], [2, 1, 1]);
+  assert.deepEqual([parsed.rows[0].section, parsed.rows[0].voonix_name, parsed.rows[0].activity_type, parsed.rows[1].section], ["TIPSTERS", "LG_tipster", "Telegram Lithuania", "NEWSLETTERS"]);
+
+  const spec = { sourceId: "tracker_naming", table: "tracker_directory", dateColumn: null, tracked: ["project"], full: true };
+  await loadRows(spec, await startRun("tracker_naming"), parsed.rows, null);
+  const again = await loadRows(spec, await startRun("tracker_naming"), parsed.rows.slice(0, 1), null);
+  assert.equal(again.removed, 1, "строка, убранная из справочника, удаляется");
+
+  await sql("delete from voonix_facts_daily");
+  const facts = mapEarnings([
+    { date: "2026-12-20", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 1, campaign_label: "lg_TIPSTER", signups: 4, FTD: 1, total_income: 50 },
+    { date: "2026-12-20", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 2, campaign_label: "ng - tg ads", signups: 57, FTD: 0, total_income: 0 },
+    { date: "2026-12-20", site_id: 1, site_name: "CG", site_group: "LT", campaignid: 3, campaign_label: "CGtop", signups: 9, FTD: 2, total_income: 300 },
+  ]);
+  await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, await startRun("voonix"), facts, null);
+  await runChecks("2026-12-29");
+  const issue = (await sql<{ actual: string }>("select actual from data_issues where source_id = 'voonix' and check_kind = 'new_value' and status = 'open'"))[0];
+  assert.match(issue.actual, /1 названий.*57 регистраций.*ng - tg ads/);
+
+  const call = await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_voonix", arguments: { from: "2026-12-01", to: "2026-12-31" } } }, "viewer", "t");
+  const rows = JSON.parse((call as { result: { content: { text: string }[] } }).result.content[0].text).rows as { key: string; regs: number | string }[];
+  assert.deepEqual(rows.map((r) => [r.key, Number(r.regs)]).sort(), [["(нет в справочнике)", 57], ["Mūsų Statymai", 4]]);
 });
