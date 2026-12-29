@@ -10,7 +10,7 @@ type Block = { type: string; text?: string; id?: string; name?: string; input?: 
 type ModelReply = { content: Block[]; stop_reason?: string };
 export type Model = (request: { system: string; messages: Turn[]; tools: unknown[] }) => Promise<ModelReply>;
 
-const MAX_STEPS = 8;
+const MAX_STEPS = 16;
 
 export function systemPrompt(today: string): string {
   return [
@@ -72,12 +72,12 @@ export function claudeModel(): Model | null {
   const key = process.env.ANTHROPIC_API_KEY?.trim() ?? "";
   if (key === "") return null;
   const base = (process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com").replace(/\/+$/, "");
-  const name = process.env.SCOUT_MODEL?.trim() || "claude-sonnet-5-6";
+  const name = process.env.SCOUT_MODEL?.trim() || "claude-opus-5-6";
   return async ({ system, messages, tools }) => {
     const response = await fetch(`${base}/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: name, max_tokens: 2000, system, messages, tools }),
+      body: JSON.stringify({ model: name, max_tokens: 4000, system, messages, tools }),
       signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw new Error(`модель ответила ${response.status}: ${(await response.text()).slice(0, 300)}`);
