@@ -1,0 +1,194 @@
+import { timingSafeEqual } from "node:crypto";
+import { sql } from "./lib/db.js";
+
+export type Role = "viewer" | "developer";
+
+/** Ключ в заголовке определяет роль. Неизвестный ключ не получает ничего. */
+export function roleForKey(key: string): Role | null {
+  const match = (expected: string | undefined) => {
+    const value = expected?.trim() ?? "";
+    if (value === "" || value.length !== key.length) return false;
+    return timingSafeEqual(Buffer.from(value), Buffer.from(key));
+  };
+  if (match(process.env.MCP_KEY_DEVELOPER)) return "developer";
+  if (match(process.env.MCP_KEY_VIEWER)) return "viewer";
+  return null;
+}
+
+const period = {
+  from: { type: "string", description: "Начало периода, ГГГГ-ММ-ДД" },
+  to: { type: "string", description: "Конец периода включительно, ГГГГ-ММ-ДД" },
+};
+
+type Tool = { name: string; description: string; roles: Role[]; inputSchema: Record<string, unknown>; run: (args: Record<string, unknown>) => Promise<unknown> };
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+function range(args: Record<string, unknown>): [string, string] {
+  const from = String(args.from ?? "");
+  const to = String(args.to ?? "");
+  if (!DATE.test(from) || !DATE.test(to)) throw new Error("from и to нужны в формате ГГГГ-ММ-ДД");
+  return [from, to];
+}
+function pick(args: Record<string, unknown>, allowed: Record<string, string>, fallback: string): string {
+  const value = String(args.group_by ?? fallback);
+  if (!(value in allowed)) throw new Error(`group_by: допустимо ${Object.keys(allowed).join(", ")}`);
+  return allowed[value];
+}
+
+/** Состояние источников: когда обновлялись и по какую дату есть данные. Прикладывается к каждому ответу. */
+export async function dataStatus(ids?: string[]) {
+  const rows = await sql<Record<string, unknown>>(
+    `select s.id, s.title, s.branch, s.enabled, s.stale_after_hours,
+       (select max(finished_at) from sync_runs r where r.source_id = s.id and r.ok) as last_ok_sync,
+       (select count(*) from data_issues i where i.source_id = s.id and i.status = 'open') as open_issues
+     from sources s ${ids ? "where s.id = any($1::text[])" : ""} order by s.branch, s.id`,
+    ids ? [ids] : [],
+  );
+  return rows.map((row) => {
+    const last = row.last_ok_sync ? new Date(String(row.last_ok_sync)) : null;
+    const hours = last ? (Date.now() - last.getTime()) / 3_600_000 : null;
+    return {
+      source: row.id,
+      title: row.title,
+      branch: row.branch,
+      enabled: row.enabled,
+      last_ok_sync: last ? last.toISOString() : null,
+      stale: !row.enabled ? null : hours === null || hours > Number(row.stale_after_hours),
+      has_open_issues: Number(row.open_issues) > 0,
+    };
+  });
+}
+
+const TOOLS: Tool[] = [
+  {
+    name: "get_data_status",
+    description: "Какие источники подключены, когда каждый обновлялся и можно ли ему сейчас верить.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", properties: {} },
+    run: async () => ({ sources: await dataStatus() }),
+  },
+  {
+    name: "get_media_buying",
+    description: "Прямые кампании (Meta CPA) из таблицы Daily: расход, визиты, регистрации, FTD, доход. Деньги в EUR и USD.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["total", "month", "manager", "geo", "brand", "affiliate_partner", "campaign"] } } },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(args, { total: "'все'", month: "to_char(date, 'YYYY-MM')", manager: "manager", geo: "geo", brand: "brand", affiliate_partner: "affiliate_partner", campaign: "campaign" }, "total");
+      const rows = await sql(
+        `select ${group} as key, round(sum(cost_usd), 2) as cost_usd, round(sum(cost_eur), 2) as cost_eur, sum(visits) as visits, sum(regs) as regs, sum(ftd) as ftd,
+           round(sum(revenue_usd), 2) as revenue_usd, round(sum(revenue_eur), 2) as revenue_eur,
+           case when sum(ftd) > 0 then round(sum(cost_usd) / sum(ftd), 2) end as cpa_usd, case when sum(ftd) > 0 then round(sum(cost_eur) / sum(ftd), 2) end as cpa_eur
+         from mb_facts_daily where date between $1 and $2 group by 1 order by sum(cost_usd) desc limit 200`,
+        [from, to],
+      );
+      return { period: { from, to }, rows, note: "Расход включает комиссию агентства. Таблица ведётся вручную.", data_status: await dataStatus(["mb_daily"]) };
+    },
+  },
+  {
+    name: "get_spend_model",
+    description: "Клиенты на spend-модели (Admiral, CBET): расход, клики, установки по дням или итогом.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["client", "month", "day"] } } },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(args, { client: "client", month: "client || ' ' || to_char(date, 'YYYY-MM')", day: "client || ' ' || to_char(date, 'YYYY-MM-DD')" }, "client");
+      const rows = await sql(
+        `select ${group} as key, round(sum(cost_usd), 2) as cost_usd, round(sum(cost_eur), 2) as cost_eur, sum(clicks) as clicks, sum(installs) as installs,
+           case when sum(installs) > 0 then round(sum(cost_usd) / sum(installs), 2) end as cpi_usd
+         from spend_model_daily where date between $1 and $2 group by 1 order by 1 limit 400`,
+        [from, to],
+      );
+      return { period: { from, to }, rows, data_status: await dataStatus(["mb_admiral", "mb_cbet"]) };
+    },
+  },
+  {
+    name: "get_keitaro",
+    description: "Трекер Keitaro: клики, уникальные клики, регистрации и депозиты по кампаниям, группам или источникам трафика.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["total", "campaign", "campaign_group", "traffic_source", "day"] } } },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(args, { total: "'все'", campaign: "campaign", campaign_group: "campaign_group", traffic_source: "traffic_source", day: "to_char(date, 'YYYY-MM-DD')" }, "total");
+      const rows = await sql(
+        `select ${group} as key, sum(clicks) as clicks, sum(unique_clicks) as unique_clicks, sum(regs) as regs, sum(deposits) as deposits
+         from keitaro_facts_daily where date between $1 and $2 group by 1 order by sum(clicks) desc limit 200`,
+        [from, to],
+      );
+      return { period: { from, to }, rows, note: "Клики полные. Регистрации и депозиты есть только по кампаниям с настроенными постбеками, расход в Keitaro не ведётся.", data_status: await dataStatus(["keitaro"]) };
+    },
+  },
+  {
+    name: "get_community",
+    description: "Комьюнити (Telegram-каналы): подписчики, прирост, регистрации, FTD, доход и расход в EUR.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["community", "geo", "month", "total"] } } },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(args, { total: "'все'", community: "community", geo: "geo", month: "to_char(date, 'YYYY-MM')" }, "community");
+      const rows = await sql(
+        `select ${group} as key, sum(delta_subs) as subscribers_change, sum(regs) as regs, sum(ftd) as ftd, round(sum(revenue_eur), 2) as revenue_eur, round(sum(spend_eur), 2) as spend_eur
+         from community_facts_daily where date between $1 and $2 group by 1 order by sum(revenue_eur) desc limit 200`,
+        [from, to],
+      );
+      const latest = await sql("select community, geo, subscribers, date from community_facts_daily c where date = (select max(date) from community_facts_daily where community = c.community and subscribers is not null) order by subscribers desc nulls last");
+      return { period: { from, to }, rows, subscribers_now: latest, data_status: await dataStatus(["community_daily"]) };
+    },
+  },
+  {
+    name: "get_recent_changes",
+    description: "Что изменилось в уже загруженных данных задним числом: какая цифра, за какую дату, было и стало.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", properties: { days: { type: "number", description: "За сколько последних дней, по умолчанию 7" }, source: { type: "string" } } },
+    run: async (args) => {
+      const days = Math.min(Math.max(Number(args.days) || 7, 1), 90);
+      const source = args.source ? String(args.source) : null;
+      const rows = await sql(
+        `select source_id, table_name, fact_date, row_key, field, old_value, new_value, detected_at from change_log
+         where detected_at > now() - make_interval(days => $1) and ($2::text is null or source_id = $2) order by detected_at desc limit 300`,
+        [days, source],
+      );
+      return { days, changes: rows };
+    },
+  },
+  {
+    name: "get_metric_passports",
+    description: "Словарь метрик: как в компании определены FTD, Revenue, Retention, Spend, ROAS и откуда они берутся.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", properties: {} },
+    run: async () => ({ passports: await sql("select slug, title, version, status, definition, formula, source, period, currency, not_to_confuse, open_questions_json from concept_passports where status <> 'archived' order by sort_order, version desc") }),
+  },
+  {
+    name: "get_data_issues",
+    description: "Открытые проблемы в данных: сбои загрузки, устаревшие источники, пропуски, дубли, расхождения. Только для разработчика.",
+    roles: ["developer"],
+    inputSchema: { type: "object", properties: {} },
+    run: async () => ({ issues: await sql("select source_id, check_kind, severity, title, expected, actual, details, first_seen, last_seen from data_issues where status = 'open' order by severity, first_seen") }),
+  },
+];
+
+type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+
+export async function handleMcp(body: Rpc, role: Role, actor: string): Promise<unknown> {
+  const reply = (result: unknown) => ({ jsonrpc: "2.0", id: body.id ?? null, result });
+  const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: body.id ?? null, error: { code, message } });
+  if (body.method === "initialize") return reply({ protocolVersion: "2024-11-05", serverInfo: { name: "marketing-core", version: "0.1.0" }, capabilities: { tools: {} } });
+  if (body.method === "notifications/initialized") return null;
+  if (body.method === "tools/list") return reply({ tools: TOOLS.filter((t) => t.roles.includes(role)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+  if (body.method === "tools/call") {
+    const name = String(body.params?.name ?? "");
+    const args = (body.params?.arguments as Record<string, unknown>) ?? {};
+    const tool = TOOLS.find((t) => t.name === name);
+    // Инструмент, недоступный роли, выглядит так же, как несуществующий.
+    if (!tool || !tool.roles.includes(role)) return fail(-32602, `нет инструмента ${name}`);
+    try {
+      const result = await tool.run(args);
+      await sql("insert into mcp_audit (actor, role, tool, args, ok) values ($1, $2, $3, $4::jsonb, true)", [actor, role, name, JSON.stringify(args)]);
+      return reply({ content: [{ type: "text", text: JSON.stringify(result) }] });
+    } catch (error) {
+      await sql("insert into mcp_audit (actor, role, tool, args, ok) values ($1, $2, $3, $4::jsonb, false)", [actor, role, name, JSON.stringify(args)]);
+      return reply({ isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] });
+    }
+  }
+  return fail(-32601, `нет метода ${body.method ?? ""}`);
+}

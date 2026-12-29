@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { raiseIssue, resolveIssues, runChecks } from "../src/checks.js";
+import { mapReport } from "../src/connectors/keitaro.js";
+import { parseDate, parseMbDaily, parseNumber, parseSpendModel, StructureError } from "../src/connectors/sheets-parse.js";
+import { closeDb, sql } from "../src/lib/db.js";
+import { finishRun, loadRows, startRun } from "../src/lib/load.js";
+import { handleMcp, roleForKey } from "../src/mcp.js";
+
+after(closeDb);
+
+const HEAD = ["Date", "Manager", "FB Partner", "Voluum Campaign", "Affiliate Partner", "Brand", "Landing", "Crash/Slot", "GEO", "Game", "CLK", "Ad spend", "Fee ", "Cost", "Unique Visit (Install)", "REG", "FTD", "CPA Target", "CPI ", "CPR", "CPA", "Visit2Reg", "Reg2FTD", "Visit2FTD", "Profit", "Revenue"];
+const line = (date: string, partner: string, spend: string, regs: string, ftd: string, revenue: string) => [date, "Max", "Zumy Agency", "Max - PWA", partner, "Gangsta", "Regform", "Slots", "lt", "Slots", "PWA", spend, "6.00%", spend, "10", regs, ftd, "$150", "#DIV/0!", "", "", "", "", "", "", revenue];
+
+test("числа и даты читаются в обоих форматах", () => {
+  assert.equal(parseNumber("$1,234.50"), 1234.5);
+  assert.equal(parseNumber("$3 779,55"), 3779.55);
+  assert.equal(parseNumber("-$13.20"), -13.2);
+  assert.equal(parseNumber("6.00%"), 6);
+  assert.equal(parseNumber("#DIV/0!"), null);
+  assert.equal(parseNumber("1,200"), 1200);
+  assert.equal(parseDate("04/11/2025"), "2025-11-04");
+  assert.equal(parseDate("28.10.2025"), "2025-10-28");
+  assert.equal(parseDate("start(05.05.2026)"), null);
+});
+
+test("Daily: одинаковые строки не теряются, а считаются повтором", () => {
+  const parsed = parseMbDaily([HEAD, line("01/12/2026", "Royal Partners", "$100.00", "5", "1", "$150"), line("01/12/2026", "Royal Partners", "$40.00", "2", "", "$0"), ["", ""], line("bad", "x", "$1", "", "", "")]);
+  assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.duplicates, 1);
+  assert.equal(new Set(parsed.rows.map((r) => r.row_key)).size, 2);
+  assert.equal(parsed.rows[0].geo, "LT");
+  assert.equal(parsed.rows[1].ftd, 0);
+  assert.equal(parsed.skipped[0].count, 1);
+});
+
+test("пропавшая колонка — это ошибка структуры, а не пустые данные", () => {
+  assert.throws(() => parseMbDaily([HEAD.filter((h) => h !== "FTD")]), StructureError);
+});
+
+test("spend-модель: несколько строк в день по разным доменам берутся все", () => {
+  const head = ["Date", "GEO", "Cost", "Clicks", "Installs", "CPC", "CPI", "Click2intall", "Budget left $", "", "Top up", "Month", "ACC PROVIDER", "Manager", "PWA Domain"];
+  const row = (date: string, cost: string, domain: string) => [date, "Lithuania", cost, "10", "3", "", "", "", "", "", "", "", "", "max", domain];
+  const parsed = parseSpendModel([head, row("16/11/2026", "$331.00", "a.site"), row("16/11/2026", "$59.00", "b.site"), ["17/11/2026", "Lithuania", "", "", ""]], "admiral");
+  assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.rows.reduce((sum, r) => sum + Number(r.cost_usd), 0), 390);
+});
+
+test("загрузка: новая строка, изменение с записью было-стало, удаление", async () => {
+  const spec = { sourceId: "mb_daily", table: "mb_facts_daily", dateColumn: "date", tracked: ["regs", "ftd", "revenue_usd"] };
+  const all = { from: "2000-01-01", to: "2100-01-01" };
+  const first = parseMbDaily([HEAD, line("01/12/2026", "A", "$100", "5", "1", "$150"), line("02/12/2026", "A", "$50", "1", "0", "$0")]).rows;
+  let run = await startRun("mb_daily");
+  assert.deepEqual(await loadRows(spec, run, first, all), { read: 2, inserted: 2, changed: 0, removed: 0 });
+  await finishRun(run, true, { read: 2, inserted: 2 }, "ok");
+
+  // Повторная загрузка тех же данных ничего не меняет.
+  run = await startRun("mb_daily");
+  assert.deepEqual(await loadRows(spec, run, first, all), { read: 2, inserted: 0, changed: 0, removed: 0 });
+
+  // FTD за 1 декабря исправили с 1 на 2, строку за 2 декабря удалили.
+  const second = parseMbDaily([HEAD, line("01/12/2026", "A", "$100", "5", "2", "$300")]).rows;
+  run = await startRun("mb_daily");
+  assert.deepEqual(await loadRows(spec, run, second, all), { read: 1, inserted: 0, changed: 1, removed: 1 });
+  const log = await sql<{ field: string; old_value: string | null; new_value: string | null }>("select field, old_value, new_value from change_log order by id");
+  assert.deepEqual(
+    log.map((l) => [l.field, l.old_value, l.new_value]),
+    [
+      ["ftd", "1", "2"],
+      ["revenue_usd", "150.00", "300"],
+      ["(строка)", "была", null],
+    ],
+  );
+});
+
+test("Keitaro: строки отчёта получают группу и источник кампании", () => {
+  const rows = mapReport([{ day: "2026-12-26", campaign_id: 5, campaign: "Max - PWA", clicks: 7, campaign_unique_clicks: 3, regs: 2, deposits: 1, revenue: 10.5, cost: 0 }], [{ id: 5, name: "Max - PWA", group_id: 2, traffic_source_id: 9 }], [{ id: 2, name: "Max" }], [{ id: 9, name: "PWA PARTNERS" }]);
+  assert.deepEqual(rows[0], { row_key: "2026-12-26|5", date: "2026-12-26", campaign_id: 5, campaign: "Max - PWA", campaign_group: "Max", traffic_source: "PWA PARTNERS", clicks: 7, unique_clicks: 3, regs: 2, deposits: 1, revenue: 10.5, cost: 0 });
+});
+
+test("проверки: пропущенный месяц, разное написание, устаревший источник", async () => {
+  await sql("delete from mb_facts_daily");
+  const rows = parseMbDaily([HEAD, line("10/01/2026", "RoyalPartners", "$1", "1", "0", "$0"), line("10/03/2026", "Royal Partners", "$1", "1", "0", "$0")]).rows;
+  await loadRows({ sourceId: "mb_daily", table: "mb_facts_daily", dateColumn: "date", tracked: [] }, await startRun("mb_daily"), rows, null);
+  await runChecks("2026-03-12");
+  const issues = await sql<{ check_kind: string; actual: string; source_id: string | null }>("select check_kind, actual, source_id from data_issues where status = 'open'");
+  const has = (kind: string, text: string) => issues.some((i) => i.check_kind === kind && i.actual.includes(text));
+  assert.ok(has("gap", "2026-02"), "месяц без данных найден");
+  assert.ok(has("new_value", "RoyalPartners"), "разное написание найдено");
+  assert.ok(issues.some((i) => i.check_kind === "freshness" && i.source_id === "keitaro"), "источник без загрузок помечен");
+  assert.ok(!issues.some((i) => i.source_id === "voonix"), "выключенный источник не проверяется");
+});
+
+test("проблема открывается один раз и закрывается, когда исчезла", async () => {
+  const input = { sourceId: "mb_cbet", kind: "duplicate" as const, severity: "warning" as const, key: "t", title: "t", expected: "0", actual: "1", details: {} };
+  const fingerprint = await raiseIssue(input);
+  await raiseIssue({ ...input, actual: "2" });
+  assert.equal((await sql("select 1 from data_issues where fingerprint = $1", [fingerprint])).length, 1);
+  await resolveIssues("mb_cbet", ["duplicate"], []);
+  assert.equal((await sql("select 1 from data_issues where fingerprint = $1 and status = 'open'", [fingerprint])).length, 0);
+});
+
+test("MCP: роль определяется ключом, директору не видны проблемы данных", async () => {
+  process.env.MCP_KEY_VIEWER = "viewer-key-1";
+  process.env.MCP_KEY_DEVELOPER = "developer-key";
+  assert.equal(roleForKey("viewer-key-1"), "viewer");
+  assert.equal(roleForKey("developer-key"), "developer");
+  assert.equal(roleForKey("nope"), null);
+  assert.equal(roleForKey(""), null);
+  const list = (await handleMcp({ id: 1, method: "tools/list" }, "viewer", "t")) as { result: { tools: { name: string }[] } };
+  assert.ok(!list.result.tools.some((t) => t.name === "get_data_issues"));
+  const denied = (await handleMcp({ id: 2, method: "tools/call", params: { name: "get_data_issues", arguments: {} } }, "viewer", "t")) as { error?: unknown };
+  assert.ok(denied.error);
+  const answer = (await handleMcp({ id: 3, method: "tools/call", params: { name: "get_media_buying", arguments: { from: "2026-01-01", to: "2026-03-31", group_by: "month" } } }, "viewer", "t")) as { result: { content: { text: string }[] } };
+  const body = JSON.parse(answer.result.content[0].text) as { rows: { key: string; regs: string | number }[]; data_status: unknown[] };
+  assert.deepEqual(body.rows.map((r) => r.key).sort(), ["2026-01", "2026-03"]);
+  assert.equal(body.data_status.length, 1);
+  const bad = (await handleMcp({ id: 4, method: "tools/call", params: { name: "get_media_buying", arguments: { from: "x", to: "y" } } }, "viewer", "t")) as { result: { isError?: boolean } };
+  assert.equal(bad.result.isError, true);
+});

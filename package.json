@@ -1,0 +1,25 @@
+{
+  "name": "marketing-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "sync": "tsx src/cli.ts sync",
+    "checks": "tsx src/cli.ts checks",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "google-auth-library": "^9.15.0",
+    "pg": "^8.23.1",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5"
+  }
+}
