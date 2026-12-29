@@ -2,11 +2,13 @@ import type { Row } from "../lib/load.js";
 
 type Json = Record<string, unknown>;
 
+/** Принимаются и имена переменных из marketing-brain, чтобы тот же набор можно было вставить без переименования. */
 function config() {
-  const url = process.env.VOONIX_GATEWAY_URL?.trim() ?? "";
-  const key = process.env.VOONIX_GATEWAY_KEY?.trim() ?? "";
-  if (url === "" || key === "") throw new Error("VOONIX_GATEWAY_URL и VOONIX_GATEWAY_KEY не заданы");
-  return { url, key, userKey: process.env.VOONIX_USER_KEY?.trim() ?? "" };
+  const pick = (...names: string[]) => names.map((n) => process.env[n]?.trim() ?? "").find((v) => v !== "") ?? "";
+  const url = pick("VOONIX_GATEWAY_URL", "VOONIX_API_URL");
+  const key = pick("VOONIX_GATEWAY_KEY");
+  if (url === "" || key === "") throw new Error("адрес шлюза Voonix и VOONIX_GATEWAY_KEY не заданы");
+  return { url, key, userKey: pick("VOONIX_USER_KEY", "VOONIX_API_KEY") };
 }
 
 /** Шлюз компании к Voonix. Только чтение: в самом Voonix мы ничего не меняем и напрямую в него не ходим. */
@@ -59,7 +61,7 @@ export function mapEarnings(raw: Json[]): Row[] {
     if (Object.values(fact).every((v) => v === 0)) continue;
     const site = text(row.site_name) || text(row.site_id);
     const tracker = text(row.campaignkey ?? row.campaign_key ?? row.fk_ckey ?? row.key);
-    const advertiser = text(row.advertiser ?? row.advertiser_name);
+    const advertiser = text(row.advertiser_name ?? row.advertiser);
     const campaign = text(row.campaignname ?? row.campaign_name);
     const id = text(row.campaignid ?? row.campaign_id) || tracker || campaign;
     const key = `${date}|${text(row.site_id) || site}|${id}|${advertiser}`;
