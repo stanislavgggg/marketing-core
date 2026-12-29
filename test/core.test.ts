@@ -6,6 +6,7 @@ import { parseDate, parseMbDaily, parseNumber, parseSpendModel, StructureError }
 import { closeDb, sql } from "../src/lib/db.js";
 import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
+import { answerMetric } from "../src/metrics.js";
 
 after(closeDb);
 
@@ -117,4 +118,30 @@ test("MCP: роль определяется ключом, директору н
   assert.equal(body.data_status.length, 1);
   const bad = (await handleMcp({ id: 4, method: "tools/call", params: { name: "get_media_buying", arguments: { from: "x", to: "y" } } }, "viewer", "t")) as { result: { isError?: boolean } };
   assert.equal(bad.result.isError, true);
+});
+
+test("метрика отвечает из главного источника и сверяется со вторым", async () => {
+  await sql("delete from mb_facts_daily");
+  await sql("delete from keitaro_facts_daily");
+  const rows = parseMbDaily([HEAD, line("05/12/2026", "A", "$100", "40", "3", "$450"), line("06/12/2026", "A", "$100", "60", "2", "$300")]).rows;
+  await loadRows({ sourceId: "mb_daily", table: "mb_facts_daily", dateColumn: "date", tracked: [] }, await startRun("mb_daily"), rows, null);
+
+  // Keitaro ещё ни разу не загружался: сверять не с чем, но ответ из главного источника есть.
+  let [regs] = await answerMetric("regs", "media_buying", "2026-12-01", "2026-12-31");
+  assert.equal(regs.value, 100);
+  assert.equal(regs.source, "mb_daily");
+  assert.equal(regs.check?.verdict, "источник для сверки не загружен");
+
+  // В Keitaro по той же кампании 139 регистраций: расхождение больше допуска.
+  const run = await startRun("keitaro");
+  await loadRows({ sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: [] }, run, [{ row_key: "2026-12-05|1", date: "2026-12-05", campaign_id: 1, campaign: "max - pwa", clicks: 900, regs: 139 }, { row_key: "2026-12-05|2", date: "2026-12-05", campaign_id: 2, campaign: "Не из Daily", clicks: 100, regs: 50 }], null);
+  await finishRun(run, true, { read: 2 }, "ok");
+  [regs] = await answerMetric("regs", "media_buying", "2026-12-01", "2026-12-31");
+  assert.equal(regs.value, 100);
+  assert.deepEqual([regs.check?.value, regs.check?.difference, regs.check?.verdict], [139, -39, "расходится"]);
+
+  // Клики есть только в трекере: один источник, сверки нет.
+  const [clicks] = await answerMetric("clicks", "media_buying", "2026-12-01", "2026-12-31");
+  assert.deepEqual([clicks.value, clicks.source, clicks.check], [1000, "keitaro", null]);
+  await assert.rejects(answerMetric("subscribers_change", "media_buying", "2026-12-01", "2026-12-31"));
 });

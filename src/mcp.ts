@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { sql } from "./lib/db.js";
+import { answerMetric, listRules } from "./metrics.js";
 
 export type Role = "viewer" | "developer";
 
@@ -66,6 +67,31 @@ const TOOLS: Tool[] = [
     roles: ["viewer", "developer"],
     inputSchema: { type: "object", properties: {} },
     run: async () => ({ sources: await dataStatus() }),
+  },
+  {
+    name: "get_metric",
+    description: "Главный способ узнать цифру: клики, расход, регистрации, FTD, доход или прирост подписчиков за период. Отвечает только из главного источника этой метрики и сообщает, сходится ли он с источником для сверки. Если verdict «расходится», цифру нужно назвать спорной.",
+    roles: ["viewer", "developer"],
+    inputSchema: {
+      type: "object",
+      required: ["metric", "from", "to"],
+      properties: { ...period, metric: { type: "string", enum: ["clicks", "spend", "regs", "ftd", "revenue", "subscribers_change"] }, branch: { type: "string", enum: ["media_buying", "community"], description: "Без ветки вернутся обе по отдельности: складывать их нельзя, источники разные." } },
+    },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const branch = args.branch ? String(args.branch) : null;
+      const answers = await answerMetric(String(args.metric ?? ""), branch, from, to);
+      const sources = [...new Set(answers.flatMap((a) => [a.source, a.check?.source]).filter((s): s is string => Boolean(s)))];
+      const ids = sources.map((s) => ({ keitaro_mb: "keitaro", mb_tables: "mb_daily" })[s] ?? s);
+      return { answers, money: "EUR", data_status: await dataStatus([...new Set([...ids, ...(sources.includes("mb_tables") ? ["mb_admiral", "mb_cbet"] : [])])]) };
+    },
+  },
+  {
+    name: "get_metric_sources",
+    description: "Какому источнику верить по каждой метрике: главный источник, чем он сверяется, допуск и утверждено ли это правило.",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", properties: {} },
+    run: async () => ({ rules: await listRules() }),
   },
   {
     name: "get_media_buying",

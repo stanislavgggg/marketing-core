@@ -1,0 +1,103 @@
+import { sql } from "./lib/db.js";
+
+type Query = { source: string; sql: Partial<Record<string, string>> };
+
+/**
+ * Как каждая метрика считается в каждом источнике. $1 и $2 — границы периода включительно.
+ * Запрос возвращает одно число в колонке v; деньги в EUR.
+ */
+const QUERIES: Record<string, Query> = {
+  keitaro: { source: "keitaro", sql: { clicks: "select sum(clicks) as v from keitaro_facts_daily where date between $1 and $2" } },
+  // Только кампании, которые под тем же названием есть в Daily за этот же период.
+  keitaro_mb: {
+    source: "keitaro",
+    sql: { regs: "select sum(k.regs) as v from keitaro_facts_daily k where k.date between $1 and $2 and lower(k.campaign) in (select lower(campaign) from mb_facts_daily where date between $1 and $2)" },
+  },
+  mb_daily: {
+    source: "mb_daily",
+    sql: {
+      regs: "select sum(regs) as v from mb_facts_daily where date between $1 and $2",
+      ftd: "select sum(ftd) as v from mb_facts_daily where date between $1 and $2",
+      revenue: "select sum(revenue_eur) as v from mb_facts_daily where date between $1 and $2",
+    },
+  },
+  mb_tables: {
+    source: "mb_daily",
+    sql: { spend: "select (select coalesce(sum(cost_eur), 0) from mb_facts_daily where date between $1 and $2) + (select coalesce(sum(cost_eur), 0) from spend_model_daily where date between $1 and $2) as v" },
+  },
+  community_daily: {
+    source: "community_daily",
+    sql: {
+      spend: "select sum(spend_eur) as v from community_facts_daily where date between $1 and $2",
+      regs: "select sum(regs) as v from community_facts_daily where date between $1 and $2",
+      ftd: "select sum(ftd) as v from community_facts_daily where date between $1 and $2",
+      revenue: "select sum(revenue_eur) as v from community_facts_daily where date between $1 and $2",
+      subscribers_change: "select sum(delta_subs) as v from community_facts_daily where date between $1 and $2",
+    },
+  },
+  voonix: {
+    source: "voonix",
+    sql: {
+      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2",
+      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2",
+      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2",
+    },
+  },
+  tg_joins: { source: "tg_joins", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },
+};
+
+type Rule = { metric: string; branch: string; master: string; check_with: string | null; tolerance_pct: string | number; tolerance_abs: string | number; status: string; note: string };
+
+async function value(queryName: string, metric: string, from: string, to: string): Promise<number | null> {
+  const text = QUERIES[queryName]?.sql[metric];
+  if (!text) return null;
+  const row = (await sql<{ v: string | number | null }>(text, [from, to]))[0];
+  return row?.v === null || row?.v === undefined ? null : Math.round(Number(row.v) * 100) / 100;
+}
+
+/** Есть ли у источника хоть одна успешная загрузка: без неё сверять не с чем. */
+async function loaded(queryName: string): Promise<boolean> {
+  const source = QUERIES[queryName]?.source;
+  if (!source) return false;
+  return (await sql("select 1 from sync_runs where source_id = $1 and ok limit 1", [source])).length > 0;
+}
+
+export type MetricAnswer = {
+  metric: string;
+  branch: string;
+  period: { from: string; to: string };
+  value: number | null;
+  source: string;
+  rule_status: string;
+  check: { source: string; value: number | null; difference: number | null; verdict: "сходится" | "расходится" | "источник для сверки не загружен" } | null;
+  note: string;
+};
+
+export async function metricValue(rule: Rule, from: string, to: string): Promise<MetricAnswer> {
+  const main = await value(rule.master, rule.metric, from, to);
+  let check: MetricAnswer["check"] = null;
+  if (rule.check_with) {
+    if (!(await loaded(rule.check_with))) {
+      check = { source: rule.check_with, value: null, difference: null, verdict: "источник для сверки не загружен" };
+    } else {
+      const other = await value(rule.check_with, rule.metric, from, to);
+      const a = main ?? 0;
+      const b = other ?? 0;
+      const diff = Math.round((a - b) * 100) / 100;
+      const within = Math.abs(diff) <= Number(rule.tolerance_abs) || Math.abs(diff) <= (Math.max(Math.abs(a), Math.abs(b)) * Number(rule.tolerance_pct)) / 100;
+      check = { source: rule.check_with, value: other, difference: diff, verdict: within ? "сходится" : "расходится" };
+    }
+  }
+  return { metric: rule.metric, branch: rule.branch, period: { from, to }, value: main, source: rule.master, rule_status: rule.status, check, note: rule.note };
+}
+
+export async function listRules(): Promise<Rule[]> {
+  return sql<Rule>("select metric, branch, master, check_with, tolerance_pct, tolerance_abs, status, note from metric_sources order by branch, metric");
+}
+
+/** Ответ на вопрос «сколько X за период»: всегда из главного источника, с результатом сверки. */
+export async function answerMetric(metric: string, branch: string | null, from: string, to: string): Promise<MetricAnswer[]> {
+  const rules = (await listRules()).filter((r) => r.metric === metric && (branch === null || r.branch === branch || r.branch === "all"));
+  if (rules.length === 0) throw new Error(`для метрики ${metric}${branch ? ` в ветке ${branch}` : ""} главный источник не задан`);
+  return Promise.all(rules.map((rule) => metricValue(rule, from, to)));
+}
