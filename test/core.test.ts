@@ -7,6 +7,9 @@ import { closeDb, sql } from "../src/lib/db.js";
 import { finishRun, loadRows, startRun } from "../src/lib/load.js";
 import { handleMcp, roleForKey } from "../src/mcp.js";
 import { asRows, mapEarnings, undouble } from "../src/connectors/voonix.js";
+import { gradeByCode, hasNumber, numbersIn } from "../src/exam/grade.js";
+import { QUESTIONS } from "../src/exam/questions.js";
+import { examine, runExam } from "../src/exam/run.js";
 import { answer, type Model } from "../src/scout.js";
 import { handleEvent, roleFor, type Ask } from "../src/slack-bot.js";
 import { toZodShape } from "../src/scout-sdk.js";
@@ -284,4 +287,27 @@ test("Scout: цифра берётся из инструмента, чужим �
   assert.ok(shape.from.safeParse("2026-12-01").success && !shape.from.safeParse(undefined).success);
   assert.ok(shape.group_by.safeParse(undefined).success && shape.group_by.safeParse("geo").success && !shape.group_by.safeParse("week").success);
   assert.ok(shape.days.safeParse(7).success && !shape.days.safeParse("7").success);
+});
+
+test("экзамен: числа читаются в любой записи, эталоны считаются, оценка ставится", async () => {
+  assert.ok(hasNumber("Доход 16 429,39 €", 16429.39) && hasNumber("16,429.39 EUR", 16429.39) && hasNumber("около 16429 евро", 16429.39));
+  assert.ok(hasNumber("FTD: *90* из 133", 90) && hasNumber("минус −1 776 €", -1776) && !hasNumber("FTD 91", 90) && !hasNumber("за 2026 год", 26));
+  assert.ok(numbersIn("28 800 € и 159 FTD").includes(28800));
+  assert.deepEqual(gradeByCode("FTD 60, источник Voonix", { numbers: [60, [1, 2]], mentions: [/voonix/i], forbids: [/keitaro/i] }), ["нет числа 1 или 2"]);
+
+  // Каждый эталон методички вычисляется на текущей базе без ошибок.
+  for (const q of QUESTIONS) await q.expect("2026-12-29");
+  assert.ok(new Set(QUESTIONS.map((q) => q.id)).size === QUESTIONS.length && QUESTIONS.length >= 25);
+
+  const d01 = QUESTIONS.find((q) => q.id === "D01")!;
+  const right = await sql<{ v: string }>("select sum(ftd) as v from voonix_facts_daily where site_group = 'Community' and date between '2026-12-01' and '2026-12-31'");
+  const judge = async () => ({ ok: true, why: "" });
+  const good = await examine(d01, async () => ({ text: `FTD: ${right[0].v}, источник Voonix`, tools: ["get_metric"] }), judge, "2026-12-29");
+  const invented = await examine(d01, async () => ({ text: `FTD: ${right[0].v}, источник Voonix`, tools: [] }), judge, "2026-12-29");
+  const wrong = await examine(d01, async () => ({ text: "FTD: 5, источник Voonix", tools: ["get_metric"] }), judge, "2026-12-29");
+  assert.deepEqual([good.ok, invented.ok, wrong.ok], [true, false, false]);
+
+  const first = await runExam("t1:D01,K03", async (question) => ({ text: question.includes("январь") ? "159 FTD и 28 800 €" : "не знаю", tools: ["get_kpi_progress"] }), judge, "2026-12-29");
+  assert.deepEqual(first, { total: 2, passed: 1 });
+  assert.equal(await runExam("t1:D01,K03", async () => ({ text: "", tools: [] }), judge, "2026-12-29"), null, "прогон с той же меткой не повторяется");
 });

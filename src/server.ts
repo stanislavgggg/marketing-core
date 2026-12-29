@@ -1,4 +1,6 @@
 import { startScout } from "./slack-bot.js";
+import { runExam } from "./exam/run.js";
+import { answerWithSdk } from "./scout-sdk.js";
 import { createServer } from "node:http";
 import { runChecks } from "./checks.js";
 import { sql } from "./lib/db.js";
@@ -62,6 +64,11 @@ const port = Number(process.env.PORT) || 3000;
 server.listen(port, "0.0.0.0", () => {
   console.log(`marketing-core слушает порт ${port}`);
   startScout();
+  // Экзамен запускается меткой в переменной SCOUT_EXAM и идёт в фоне; прогон с той же меткой не повторяется.
+  const exam = process.env.SCOUT_EXAM?.trim() ?? "";
+  if (exam !== "" && (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY)) {
+    setTimeout(() => void runExam(exam, answerWithSdk).then((r) => r === null && console.log(`exam ${exam}: уже выполнялся, пропущен`)).catch((error) => console.error("exam:", error)), 60_000);
+  }
   if (process.env.SCHEDULER !== "off") {
     void tick();
     setInterval(() => void tick(), 10 * 60_000);
