@@ -97,12 +97,12 @@ export async function runSource(sourceId: string): Promise<{ ok: boolean; messag
   }
 }
 
-/** Источники, которым пора обновиться по расписанию. */
+/** Источники, которым пора обновиться по расписанию. Неудачная загрузка расписание не сдвигает: её повторяем при каждом проходе. */
 export async function dueSources(): Promise<string[]> {
   const rows = await sql<{ id: string }>(
     `select s.id from sources s
      where s.enabled and not exists (
-       select 1 from sync_runs r where r.source_id = s.id and r.started_at > now() - make_interval(hours => s.schedule_hours)
+       select 1 from sync_runs r where r.source_id = s.id and r.ok and r.started_at > now() - make_interval(hours => s.schedule_hours)
      ) order by s.id`,
   );
   return rows.map((r) => r.id);
