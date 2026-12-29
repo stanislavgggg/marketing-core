@@ -200,3 +200,23 @@ test("справочник названий: разделы, пропуски, �
   const rows = JSON.parse((call as { result: { content: { text: string }[] } }).result.content[0].text).rows as { key: string; regs: number | string }[];
   assert.deepEqual(rows.map((r) => [r.key, Number(r.regs)]).sort(), [["(нет в справочнике)", 57], ["Mūsų Statymai", 4]]);
 });
+
+test("комьюнити: главный источник Voonix, таблица сверяется с частью без рассылок", async () => {
+  await sql("delete from voonix_facts_daily");
+  await sql("delete from community_facts_daily");
+  const facts = mapEarnings([
+    { date: "2026-12-22", site_id: 9, site_name: "COM", site_group: "Community", campaignid: 1, campaign_label: "TG_LT_luckyguru", signups: 230, FTD: 17, total_income: 1663 },
+    { date: "2026-12-22", site_id: 10, site_name: "MAIL", site_group: "Community", campaignid: 2, campaign_label: "LG_LT_email", signups: 95, FTD: 11, total_income: 1900 },
+    { date: "2026-12-22", site_id: 1, site_name: "CG", site_group: "LT", campaignid: 3, campaign_label: "CGtop", signups: 212, FTD: 30, total_income: 10245 },
+  ]);
+  const v = await startRun("voonix");
+  await loadRows({ sourceId: "voonix", table: "voonix_facts_daily", dateColumn: "date", tracked: [] }, v, facts, null);
+  await finishRun(v, true, {}, "ok");
+  const c = await startRun("community_daily");
+  await loadRows({ sourceId: "community_daily", table: "community_facts_daily", dateColumn: "date", tracked: [] }, c, [{ row_key: "2026-12-22|LUCKY GURU", date: "2026-12-22", community: "LUCKY GURU", geo: "LT", regs: 230, ftd: 15, revenue_eur: 1663 }], null);
+  await finishRun(c, true, {}, "ok");
+  const [regs] = await answerMetric("regs", "community", "2026-12-22", "2026-12-28");
+  assert.deepEqual([regs.value, regs.source, regs.check?.value, regs.check?.compared_with?.value, regs.check?.verdict], [325, "voonix_community", 230, 230, "сходится"]);
+  const [ftd] = await answerMetric("ftd", "community", "2026-12-22", "2026-12-28");
+  assert.deepEqual([ftd.value, ftd.check?.difference, ftd.check?.verdict], [28, 2, "расходится"]);
+});

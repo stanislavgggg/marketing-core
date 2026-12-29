@@ -35,8 +35,8 @@ const QUERIES: Record<string, Query> = {
       subscribers_change: "select sum(delta_subs) as v from community_facts_daily where date between $1 and $2",
     },
   },
-  // Voonix общий на всю компанию. К комьюнити относится группа сайтов «Community» (COM и MAIL).
-  voonix: {
+  // Voonix общий на всю компанию. К комьюнити относится группа сайтов «Community»: COM и MAIL (рассылки).
+  voonix_community: {
     source: "voonix",
     sql: {
       regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community'",
@@ -44,10 +44,19 @@ const QUERIES: Record<string, Query> = {
       revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community'",
     },
   },
+  // Та часть Voonix, которую повторяет таблица комьюнити: без рассылок.
+  voonix_com: {
+    source: "voonix",
+    sql: {
+      regs: "select sum(regs) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community' and site = 'COM'",
+      ftd: "select sum(ftd) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community' and site = 'COM'",
+      revenue: "select sum(revenue_eur) as v from voonix_facts_daily where date between $1 and $2 and site_group = 'Community' and site = 'COM'",
+    },
+  },
   tg_joins: { source: "tg_joins", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },
 };
 
-type Rule = { metric: string; branch: string; master: string; check_with: string | null; tolerance_pct: string | number; tolerance_abs: string | number; status: string; note: string };
+type Rule = { metric: string; branch: string; master: string; check_with: string | null; compare_as: string | null; tolerance_pct: string | number; tolerance_abs: string | number; status: string; note: string };
 
 async function value(queryName: string, metric: string, from: string, to: string): Promise<number | null> {
   const text = QUERIES[queryName]?.sql[metric];
@@ -72,7 +81,7 @@ export type MetricAnswer = {
   value: number | null;
   source: string;
   rule_status: string;
-  check: { source: string; value: number | null; difference: number | null; verdict: "сходится" | "расходится" | "источник для сверки не загружен" } | null;
+  check: { source: string; value: number | null; compared_with: { source: string; value: number | null } | null; difference: number | null; verdict: "сходится" | "расходится" | "источник для сверки не загружен" } | null;
   note: string;
 };
 
@@ -80,22 +89,25 @@ export async function metricValue(rule: Rule, from: string, to: string): Promise
   const main = await value(rule.master, rule.metric, from, to);
   let check: MetricAnswer["check"] = null;
   if (rule.check_with) {
-    if (!(await loaded(rule.check_with))) {
-      check = { source: rule.check_with, value: null, difference: null, verdict: "источник для сверки не загружен" };
+    // Если источник сверки покрывает только часть ветки, сравниваем его с той же частью главного источника.
+    const side = rule.compare_as ?? rule.master;
+    if (!(await loaded(rule.check_with)) || !(await loaded(side))) {
+      check = { source: rule.check_with, value: null, compared_with: null, difference: null, verdict: "источник для сверки не загружен" };
     } else {
       const other = await value(rule.check_with, rule.metric, from, to);
-      const a = main ?? 0;
+      const mine = rule.compare_as ? await value(rule.compare_as, rule.metric, from, to) : main;
+      const a = mine ?? 0;
       const b = other ?? 0;
       const diff = Math.round((a - b) * 100) / 100;
       const within = Math.abs(diff) <= Number(rule.tolerance_abs) || Math.abs(diff) <= (Math.max(Math.abs(a), Math.abs(b)) * Number(rule.tolerance_pct)) / 100;
-      check = { source: rule.check_with, value: other, difference: diff, verdict: within ? "сходится" : "расходится" };
+      check = { source: rule.check_with, value: other, compared_with: rule.compare_as ? { source: rule.compare_as, value: mine } : null, difference: diff, verdict: within ? "сходится" : "расходится" };
     }
   }
   return { metric: rule.metric, branch: rule.branch, period: { from, to }, value: main, source: rule.master, rule_status: rule.status, check, note: rule.note };
 }
 
 export async function listRules(): Promise<Rule[]> {
-  return sql<Rule>("select metric, branch, master, check_with, tolerance_pct, tolerance_abs, status, note from metric_sources order by branch, metric");
+  return sql<Rule>("select metric, branch, master, check_with, compare_as, tolerance_pct, tolerance_abs, status, note from metric_sources order by branch, metric");
 }
 
 /** Ответ на вопрос «сколько X за период»: всегда из главного источника, с результатом сверки. */

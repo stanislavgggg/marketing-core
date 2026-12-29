@@ -82,7 +82,7 @@ const TOOLS: Tool[] = [
       const branch = args.branch ? String(args.branch) : null;
       const answers = await answerMetric(String(args.metric ?? ""), branch, from, to);
       const sources = [...new Set(answers.flatMap((a) => [a.source, a.check?.source]).filter((s): s is string => Boolean(s)))];
-      const ids = sources.map((s) => ({ keitaro_mb: "keitaro", mb_tables: "mb_daily" })[s] ?? s);
+      const ids = sources.map((s) => ({ keitaro_mb: "keitaro", mb_tables: "mb_daily", voonix_community: "voonix", voonix_com: "voonix" })[s] ?? s);
       return { answers, money: "EUR", data_status: await dataStatus([...new Set([...ids, ...(sources.includes("mb_tables") ? ["mb_admiral", "mb_cbet"] : [])])]) };
     },
   },
