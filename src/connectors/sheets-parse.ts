@@ -92,6 +92,7 @@ export function parseMbDaily(values: string[][]): Parsed {
   const col = header(values, MB_DAILY, "Daily");
   const parsed: Parsed = { rows: [], skipped: [], duplicates: 0 };
   const seen = new Map<string, number>();
+  const seenWhole = new Map<string, number>();
   values.slice(1).forEach((line, i) => {
     const get = (field: keyof typeof MB_DAILY) => norm(line[col[field]]);
     if (line.every((cell) => norm(cell) === "")) return;
@@ -100,7 +101,12 @@ export function parseMbDaily(values: string[][]): Parsed {
     const base = [date, get("manager"), get("campaign"), get("brand"), get("landing"), get("game"), get("geo")].map(key).join("|");
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    if (n === 2) parsed.duplicates += 1;
+    // Повтором считаем только строку, совпавшую целиком, включая цифры. Строки с одинаковыми датой, кампанией
+    // и брендом, но разными цифрами — это обычные отдельные записи (другой партнёр, другой кабинет).
+    const whole = line.map(norm).join("\u0001");
+    const copies = (seenWhole.get(whole) ?? 0) + 1;
+    seenWhole.set(whole, copies);
+    if (copies === 2) parsed.duplicates += 1;
     parsed.rows.push({
       row_key: n === 1 ? base : `${base}|#${n}`,
       date,
@@ -139,6 +145,7 @@ export function parseSpendModel(values: string[][], client: string): Parsed {
   const domainAt = names.indexOf("pwa domain");
   const parsed: Parsed = { rows: [], skipped: [], duplicates: 0 };
   const seen = new Map<string, number>();
+  const seenWholeSpend = new Map<string, number>();
   values.slice(1).forEach((line) => {
     const get = (field: keyof typeof SPEND_MODEL) => norm(line[col[field]]);
     const date = parseDate(get("date"));
@@ -151,7 +158,10 @@ export function parseSpendModel(values: string[][], client: string): Parsed {
     const base = `${client}|${date}|${key(get("geo"))}|${key(domain)}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    if (n === 2) parsed.duplicates += 1;
+    const whole = line.map(norm).join("\u0001");
+    const copies = (seenWholeSpend.get(whole) ?? 0) + 1;
+    seenWholeSpend.set(whole, copies);
+    if (copies === 2) parsed.duplicates += 1;
     parsed.rows.push({
       row_key: n === 1 ? base : `${base}|#${n}`,
       client,

@@ -32,11 +32,14 @@ test("числа и даты читаются в обоих форматах", (
   assert.equal(parseDate("start(05.05.2026)"), null);
 });
 
-test("Daily: одинаковые строки не теряются, а считаются повтором", () => {
+test("Daily: строки с одним ключом не теряются; повтором считается только полное совпадение", () => {
   const parsed = parseMbDaily([HEAD, line("01/12/2026", "Royal Partners", "$100.00", "5", "1", "$150"), line("01/12/2026", "Royal Partners", "$40.00", "2", "", "$0"), ["", ""], line("bad", "x", "$1", "", "", "")]);
   assert.equal(parsed.rows.length, 2);
-  assert.equal(parsed.duplicates, 1);
+  assert.equal(parsed.duplicates, 0, "те же дата и кампания, но другие цифры — отдельная запись, а не повтор");
   assert.equal(new Set(parsed.rows.map((r) => r.row_key)).size, 2);
+  const copy = line("02/12/2026", "Royal Partners", "$40.00", "2", "", "$0");
+  const twice = parseMbDaily([HEAD, copy, [...copy]]);
+  assert.deepEqual([twice.rows.length, twice.duplicates], [2, 1]);
   assert.equal(parsed.rows[0].geo, "LT");
   assert.equal(parsed.rows[1].ftd, 0);
   assert.equal(parsed.skipped[0].count, 1);
