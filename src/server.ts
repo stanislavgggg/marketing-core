@@ -1,4 +1,4 @@
-import { backfillVoonix } from "./sync.js";
+import { backfillKeitaro, backfillVoonix } from "./sync.js";
 import { startScout } from "./slack-bot.js";
 import { runExam } from "./exam/run.js";
 import { answerWithSdk } from "./scout-sdk.js";
@@ -66,6 +66,7 @@ server.listen(port, "0.0.0.0", () => {
   console.log(`marketing-core слушает порт ${port}`);
   startScout();
   if (process.env.SCHEDULER !== "off" && process.env.VOONIX_GATEWAY_KEY) setTimeout(() => void backfillVoonix().catch((error) => console.error("voonix история:", error instanceof Error ? error.message : error)), 90_000);
+  if (process.env.SCHEDULER !== "off" && process.env.KEITARO_API_KEY) setTimeout(() => void backfillKeitaro().catch((error) => console.error("keitaro история:", error instanceof Error ? error.message : error)), 60_000);
   // Экзамен запускается меткой в переменной SCOUT_EXAM и идёт в фоне; прогон с той же меткой не повторяется.
   const exam = process.env.SCOUT_EXAM?.trim() ?? "";
   if (exam !== "" && (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY)) {

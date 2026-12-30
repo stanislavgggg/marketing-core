@@ -1,6 +1,6 @@
 import { sql } from "./lib/db.js";
 
-type Query = { source: string; ready?: string; /** Таблица и условие, по которым видно, за какие даты у источника есть данные. */ cover?: string; sql: Partial<Record<string, string>> };
+type Query = { source: string; ready?: string; /** Таблица и условие, по которым видно, за какие даты у источника есть данные. */ cover?: string; /** Запрос, который возвращает предупреждение (колонка w) или пусто. $1 и $2 — период. */ warn?: string; sql: Partial<Record<string, string>> };
 
 /**
  * Как каждая метрика считается в каждом источнике. $1 и $2 — границы периода включительно.
@@ -62,6 +62,8 @@ const QUERIES: Record<string, Query> = {
   community_spend: {
     source: "community_daily",
     cover: "community_facts_daily",
+    // Расход в таблицу комьюнити вносят вручную и с опозданием: нули за период при ненулевом расходе раньше — это незаполненная колонка, а не бесплатный трафик.
+    warn: "select case when (select coalesce(sum(spend_eur), 0) from community_facts_daily where date between $1 and $2) = 0 and (select coalesce(sum(spend_eur), 0) from community_facts_daily where date < $1 and date >= $1::date - 92) > 0 then 'В таблице комьюнити расход за этот период не заполнен (стоят нули, хотя в предыдущие месяцы расход был). В сумме только счета Mailchimp; расход на рекламу каналов в неё не входит.' end as w",
     sql: { spend: "select (select coalesce(sum(spend_eur), 0) from community_facts_daily where date between $1 and $2) + (select coalesce(sum(amount_eur), 0) from service_invoices where scope like 'community%' and date between $1 and $2) as v" },
   },
   tg_joins: { source: "tg_joins", cover: "tg_joins_daily", sql: { subscribers_change: "select sum(joins) - sum(left_count) as v from tg_joins_daily where date between $1 and $2" } },
@@ -109,6 +111,8 @@ export type MetricAnswer = {
   source: string;
   /** Даты, за которые у главного источника есть данные. Если covers_period ложно, цифра — только за часть периода. */
   coverage: Coverage | null;
+  /** То, что нужно сказать вместе с цифрой: она неполная или посчитана не из всего, из чего должна. */
+  warnings: string[];
   rule_status: string;
   check: { source: string; value: number | null; compared_with: { source: string; value: number | null } | null; difference: number | null; verdict: "сходится" | "расходится" | "источник для сверки не загружен" | "период покрыт не полностью, сверка невозможна" } | null;
   note: string;
@@ -117,6 +121,8 @@ export type MetricAnswer = {
 export async function metricValue(rule: Rule, from: string, to: string, today = new Date().toISOString().slice(0, 10)): Promise<MetricAnswer> {
   const main = await value(rule.master, rule.metric, from, to);
   const mainCover = await coverage(rule.master, from, to, today);
+  const warnText = QUERIES[rule.master]?.warn ? (await sql<{ w: string | null }>(QUERIES[rule.master].warn as string, [from, to]))[0]?.w : null;
+  const warnings = warnText ? [warnText] : [];
   let check: MetricAnswer["check"] = null;
   if (rule.check_with) {
     // Если источник сверки покрывает только часть ветки, сравниваем его с той же частью главного источника.
@@ -136,7 +142,7 @@ export async function metricValue(rule: Rule, from: string, to: string, today = 
       check = { source: rule.check_with, value: other, compared_with: rule.compare_as ? { source: rule.compare_as, value: mine } : null, difference: diff, verdict: within ? "сходится" : "расходится" };
     }
   }
-  return { metric: rule.metric, branch: rule.branch, period: { from, to }, value: main, source: rule.master, coverage: mainCover, rule_status: rule.status, check, note: rule.note };
+  return { metric: rule.metric, branch: rule.branch, period: { from, to }, value: main, source: rule.master, coverage: mainCover, warnings, rule_status: rule.status, check, note: rule.note };
 }
 
 export async function listRules(): Promise<Rule[]> {

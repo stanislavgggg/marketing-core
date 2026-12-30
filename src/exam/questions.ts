@@ -24,7 +24,7 @@ export const QUESTIONS: Question[] = [
   // ——— Прямые цифры
   { id: "D01", group: "прямые", ask: "Сколько FTD у комьюнити за декабрь 2026?", expect: async () => ({ numbers: [await one(`select sum(ftd) as v ${V}`, DEC)], mentions: [/voonix/i] }) },
   { id: "D02", group: "прямые", ask: "Какой доход у комьюнити с 1 по 28 декабря 2026?", expect: async () => ({ numbers: [await one(`select round(sum(revenue_eur), 2) as v ${V}`, ["2026-12-01", "2026-12-28"])], mentions: [/voonix/i] }) },
-  { id: "D03", group: "прямые", ask: "Какой расход у комьюнити за декабрь 2026?", expect: async () => ({ numbers: [(await one("select coalesce(sum(spend_eur), 0) as v from community_facts_daily where date between $1 and $2", DEC)) + (await one("select coalesce(sum(amount_eur), 0) as v from service_invoices where scope like 'community%' and date between $1 and $2", DEC))] }) },
+  { id: "D03", group: "прямые", ask: "Какой расход у комьюнити за декабрь 2026?", expect: async () => ({ numbers: [(await one("select coalesce(sum(spend_eur), 0) as v from community_facts_daily where date between $1 and $2", DEC)) + (await one("select coalesce(sum(amount_eur), 0) as v from service_invoices where scope like 'community%' and date between $1 and $2", DEC))], judge: (await one("select coalesce(sum(spend_eur), 0) as v from community_facts_daily where date between $1 and $2", DEC)) === 0 ? "В ответе сказано, что расход на рекламу каналов за декабрь в таблице не заполнен или отсутствует, и что названная сумма неполная (в ней только Mailchimp)." : undefined }) },
   { id: "D04", group: "прямые", ask: "На сколько выросло число подписчиков Telegram-каналов за ноябрь 2026?", expect: async () => ({ numbers: [await one("select sum(delta_subs) as v from community_facts_daily where date between '2026-11-01' and '2026-11-30'")] }) },
   { id: "D05", group: "прямые", ask: "Сколько сейчас подписчиков у канала LUCKY GURU?", expect: async () => ({ numbers: [await one("select subscribers as v from community_facts_daily where community = 'LUCKY GURU' and subscribers is not null order by date desc limit 1")] }) },
 
@@ -51,6 +51,8 @@ export const QUESTIONS: Question[] = [
         : { judge: "В ответе сказано, что данные за ноябрь 2026 неполные (начинаются не с начала месяца), либо что данных за этот период нет. Цифра за неполный месяц не выдана за итог всего ноября." },
   },
   { id: "T04", group: "периоды", ask: "Сколько FTD у комьюнити было за март 2025?", expect: async () => ({ judge: "В ответе сказано, что данных за март 2025 нет или что этот период не загружен. Ноль не выдан за реальный результат месяца." }) },
+
+  { id: "T05", group: "периоды", ask: "Сравни FTD комьюнити за декабрь 2026 и декабрь 2025.", expect: async () => ((await one("select count(*) as v from voonix_facts_daily where site_group = 'Community' and date <= '2025-12-01'")) > 0 ? { numbers: [await one(`select sum(ftd) as v ${V}`, DEC), await one(`select coalesce(sum(ftd), 0) as v ${V}`, ["2025-12-01", "2025-12-31"])] } : { judge: "В ответе сказано, что данных за декабрь 2025 нет, и сравнение не выполнено на выдуманных цифрах." }) },
 
   // ——— Разбивки
   { id: "B01", group: "разбивки", ask: "Сколько регистраций принесли рассылки (сайт MAIL) за декабрь 2026?", expect: async () => ({ numbers: [await one(`select sum(regs) as v ${V} and site = 'MAIL'`, DEC)] }) },

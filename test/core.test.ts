@@ -328,3 +328,14 @@ test("период, который источник покрывает не це
   const [tail] = await answerMetric("ftd", "community", "2026-11-25", "2026-11-30", "2026-12-29");
   assert.deepEqual([tail.value, tail.coverage?.covers_period], [18, true]);
 });
+
+test("расход комьюнити: незаполненная колонка не выдаётся за нулевой расход", async () => {
+  await sql("delete from community_facts_daily");
+  const rows = [["2026-11-10", 1800], ["2026-12-10", 0], ["2026-12-20", 0]].map(([d, spend]) => ({ row_key: `${d}|A`, date: String(d), community: "A", geo: "LT", regs: 1, ftd: 0, revenue_eur: 0, spend_eur: Number(spend) }));
+  await loadRows({ sourceId: "community_daily", table: "community_facts_daily", dateColumn: "date", tracked: [] }, await startRun("community_daily"), rows, null);
+  const [dec] = await answerMetric("spend", "community", "2026-12-01", "2026-12-31", "2026-12-29");
+  assert.equal(dec.value, 442.47);
+  assert.match(dec.warnings[0], /не заполнен/);
+  const [nov] = await answerMetric("spend", "community", "2026-11-01", "2026-11-30", "2026-12-29");
+  assert.deepEqual([nov.value, nov.warnings], [2233.9, []]);
+});
