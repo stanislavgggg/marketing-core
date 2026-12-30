@@ -131,58 +131,26 @@ async function checkSpellings(): Promise<void> {
       const norm = row.v.toLowerCase().replace(/[^a-z0-9а-я]/gi, "");
       groups.set(norm, [...(groups.get(norm) ?? []), { v: row.v, n: Number(row.n) }]);
     }
-    for (const [norm, variants] of groups) {
+    for (const [, variants] of groups) {
       if (variants.length < 2) continue;
-      const known = await sql("select 1 from aliases where kind = $1 and raw = any($2::text[])", [field, variants.map((v) => v.v)]);
-      if (known.length >= variants.length - 1) continue;
-      active.push(
-        await raiseIssue({
-          sourceId: "mb_daily",
-          kind: "new_value",
-          severity: "warning",
-          key: `${field}:${norm}`,
-          title: `Daily: одно значение записано по-разному (${field})`,
-          expected: "одно написание",
-          actual: variants.map((v) => `«${v.v}» × ${v.n}`).join(", "),
-          details: { field, variants },
-        }),
-      );
+      // Разное написание одного названия ядро склеивает само: главным считается самое частое.
+      // Людям об этом не пишем — это не требует их действий, а разбивки по брендам и партнёрам перестают дробиться.
+      const canonical = [...variants].sort((x, y) => y.n - x.n || x.v.localeCompare(y.v))[0].v;
+      for (const variant of variants) {
+        await sql("insert into aliases (kind, raw, canonical) values ($1, $2, $3) on conflict (kind, raw) do update set canonical = excluded.canonical", [field, variant.v, canonical]);
+      }
     }
   }
   await resolveIssues("mb_daily", ["new_value"], active);
 }
 
 /** Регистрации по одним и тем же кампаниям в ручной таблице и в Keitaro должны быть близки. */
-async function checkReconcile(today: string): Promise<void> {
-  const active: string[] = [];
-  const months = [today.slice(0, 7), new Date(Date.parse(`${today.slice(0, 7)}-01`) - 86_400_000).toISOString().slice(0, 7)];
-  for (const month of months) {
-    const rows = await sql<{ campaign: string; sheet: number | string; tracker: number | string }>(
-      `select m.campaign, m.regs as sheet, k.regs as tracker from
-         (select lower(campaign) as campaign, sum(regs) as regs from mb_facts_daily where to_char(date, 'YYYY-MM') = $1 group by 1) m
-         join (select lower(campaign) as campaign, sum(regs) as regs from keitaro_facts_daily where to_char(date, 'YYYY-MM') = $1 group by 1) k using (campaign)`,
-      [month],
-    );
-    for (const row of rows) {
-      const sheet = Number(row.sheet);
-      const tracker = Number(row.tracker);
-      const diff = Math.abs(sheet - tracker);
-      if (diff <= 5 || diff <= Math.max(sheet, tracker) * 0.1) continue;
-      active.push(
-        await raiseIssue({
-          sourceId: null,
-          kind: "reconcile",
-          severity: "warning",
-          key: `regs:${month}:${row.campaign}`,
-          title: `Регистрации расходятся: Daily и Keitaro, ${month}`,
-          expected: `Keitaro: ${tracker}`,
-          actual: `Daily: ${sheet}`,
-          details: { month, campaign: row.campaign, sheet, tracker },
-        }),
-      );
-    }
-  }
-  await resolveIssues(null, ["reconcile"], active);
+async function checkReconcile(_today: string): Promise<void> {
+  // Сверка регистраций Daily и Keitaro отключена. В Daily в колонке «Voluum Campaign» стоит общая метка
+  // («Max - PWA - Pwa Partners»), под которой в таблице сложены регистрации многих кампаний трекера,
+  // а в Keitaro под тем же названием — одна кампания. Совпадение названий здесь не означает совпадения состава,
+  // поэтому сравнение давало ложные расхождения (100 против 2). Вернётся, когда будет явная связка кампаний.
+  await resolveIssues(null, ["reconcile"], []);
 }
 
 /** Справочник названий: трекеры комьюнити в Voonix без проекта и названия, у которых проектов несколько. */

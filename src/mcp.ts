@@ -100,12 +100,13 @@ const TOOLS: Tool[] = [
     inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["total", "month", "manager", "geo", "brand", "affiliate_partner", "campaign"] } } },
     run: async (args) => {
       const [from, to] = range(args);
-      const group = pick(args, { total: "'все'", month: "to_char(date, 'YYYY-MM')", manager: "manager", geo: "geo", brand: "brand", affiliate_partner: "affiliate_partner", campaign: "campaign" }, "total");
+      // Бренды и партнёры показываются в едином написании: варианты («RoyalPartners» и «Royal Partners») склеены через aliases.
+      const group = pick(args, { total: "'все'", month: "to_char(date, 'YYYY-MM')", manager: "manager", geo: "geo", brand: "coalesce((select canonical from aliases where kind = 'brand' and raw = m.brand), m.brand)", affiliate_partner: "coalesce((select canonical from aliases where kind = 'affiliate_partner' and raw = m.affiliate_partner), m.affiliate_partner)", campaign: "campaign" }, "total");
       const rows = await sql(
         `select ${group} as key, round(sum(cost_usd), 2) as cost_usd, round(sum(cost_eur), 2) as cost_eur, sum(visits) as visits, sum(regs) as regs, sum(ftd) as ftd,
            round(sum(revenue_usd), 2) as revenue_usd, round(sum(revenue_eur), 2) as revenue_eur,
            case when sum(ftd) > 0 then round(sum(cost_usd) / sum(ftd), 2) end as cpa_usd, case when sum(ftd) > 0 then round(sum(cost_eur) / sum(ftd), 2) end as cpa_eur
-         from mb_facts_daily where date between $1 and $2 group by 1 order by sum(cost_usd) desc limit 200`,
+         from mb_facts_daily m where date between $1 and $2 group by 1 order by sum(cost_usd) desc limit 200`,
         [from, to],
       );
       return { period: { from, to }, rows, note: "Расход включает комиссию агентства. Таблица ведётся вручную.", data_status: await dataStatus(["mb_daily"]) };

@@ -95,7 +95,10 @@ test("проверки: пропущенный месяц, разное напи
   const issues = await sql<{ check_kind: string; actual: string; source_id: string | null }>("select check_kind, actual, source_id from data_issues where status = 'open'");
   const has = (kind: string, text: string) => issues.some((i) => i.check_kind === kind && i.actual.includes(text));
   assert.ok(has("gap", "2026-02"), "месяц без данных найден");
-  assert.ok(has("new_value", "RoyalPartners"), "разное написание найдено");
+  // Разное написание не уходит людям: ядро само склеивает варианты под самым частым.
+  assert.ok(!issues.some((i) => i.check_kind === "new_value" && i.source_id === "mb_daily"));
+  const alias = await sql<{ raw: string; canonical: string }>("select raw, canonical from aliases where kind = 'affiliate_partner' order by raw");
+  assert.ok(alias.length >= 2 && new Set(alias.map((a) => a.canonical)).size === 1, "варианты написания сведены к одному");
   assert.ok(issues.some((i) => i.check_kind === "freshness" && i.source_id === "keitaro"), "источник без загрузок помечен");
   assert.ok(!issues.some((i) => i.source_id === "voonix"), "выключенный источник не проверяется");
   await sql("update sources set enabled = true where id = 'voonix'");
@@ -135,19 +138,14 @@ test("метрика отвечает из главного источника �
   const rows = parseMbDaily([HEAD, line("05/12/2026", "A", "$100", "40", "3", "$450"), line("06/12/2026", "A", "$100", "60", "2", "$300")]).rows;
   await loadRows({ sourceId: "mb_daily", table: "mb_facts_daily", dateColumn: "date", tracked: [] }, await startRun("mb_daily"), rows, null);
 
-  // Keitaro ещё ни разу не загружался: сверять не с чем, но ответ из главного источника есть.
-  let [regs] = await answerMetric("regs", "media_buying", "2026-12-01", "2026-12-31");
-  assert.equal(regs.value, 100);
-  assert.equal(regs.source, "mb_daily");
-  assert.equal(regs.check?.verdict, "источник для сверки не загружен");
-
-  // В Keitaro по той же кампании 139 регистраций: расхождение больше допуска.
+  // Регистрации медиабаинга берутся из Daily без сверки: название кампании в Daily — общая метка, а не кампания трекера.
+  const [regs] = await answerMetric("regs", "media_buying", "2026-12-05", "2026-12-06", "2026-12-29");
+  assert.deepEqual([regs.value, regs.source, regs.check], [100, "mb_daily", null]);
   const run = await startRun("keitaro");
-  await loadRows({ sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: [] }, run, [{ row_key: "2026-12-05|1", date: "2026-12-05", campaign_id: 1, campaign: "max - pwa", clicks: 900, regs: 139 }, { row_key: "2026-12-05|2", date: "2026-12-05", campaign_id: 2, campaign: "Не из Daily", clicks: 100, regs: 50 }, { row_key: "2026-12-06|1", date: "2026-12-06", campaign_id: 1, campaign: "max - pwa", clicks: 0, regs: 0 }], null);
+  await loadRows({ sourceId: "keitaro", table: "keitaro_facts_daily", dateColumn: "date", tracked: [] }, run, [{ row_key: "2026-12-05|1", date: "2026-12-05", campaign_id: 1, campaign: "max - pwa", clicks: 900, regs: 139 }, { row_key: "2026-12-05|2", date: "2026-12-05", campaign_id: 2, campaign: "Не из Daily", clicks: 100, regs: 50 }], null);
   await finishRun(run, true, { read: 2 }, "ok");
-  [regs] = await answerMetric("regs", "media_buying", "2026-12-05", "2026-12-06", "2026-12-29");
-  assert.equal(regs.value, 100);
-  assert.deepEqual([regs.check?.value, regs.check?.difference, regs.check?.verdict], [139, -39, "расходится"]);
+  await runChecks("2026-12-29");
+  assert.equal((await sql("select 1 from data_issues where check_kind = 'reconcile' and status = 'open'")).length, 0, "ложной сверки по названию кампании больше нет");
 
   // Клики есть только в трекере: один источник, сверки нет.
   const [clicks] = await answerMetric("clicks", "media_buying", "2026-12-01", "2026-12-31");
