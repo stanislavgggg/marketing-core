@@ -283,6 +283,17 @@ test("Scout: цифра берётся из инструмента, чужим �
   assert.equal(posts[0][1], "FTD COM: 60 из 77");
   assert.match(posts[1][1], /нет разрешения/);
 
+  // Экзамен запускается командой, и только разработчиком.
+  const ran: string[] = [];
+  const fakeExam = async (selector: string) => (ran.push(selector), "*Экзамен: сдано 2 из 2*");
+  await handleEvent({ type: "message", channel_type: "im", user: "UDEV", channel: "D9", ts: "11.1", text: "Экзамен ловушки" }, ask, post, fakeExam);
+  await handleEvent({ type: "message", channel_type: "im", user: "UDEV", channel: "D9", ts: "11.2", text: "exam" }, ask, post, fakeExam);
+  assert.deepEqual(ran, ["ловушки", "all"]);
+  assert.match(posts[posts.length - 1][1], /сдано 2 из 2/);
+  const before = posts.length;
+  await handleEvent({ type: "message", channel_type: "im", user: "UBOSS", channel: "D8", ts: "11.3", text: "экзамен" }, ask, post, fakeExam);
+  assert.deepEqual([ran.length, posts.length], [2, before + 1], "не разработчику команда недоступна: вопрос уходит обычным путём");
+
   // Схемы инструментов для агента: обязательные поля, перечисления, числа.
   const shape = toZodShape({ required: ["from"], properties: { from: { type: "string" }, group_by: { type: "string", enum: ["geo", "month"] }, days: { type: "number" } } });
   assert.ok(shape.from.safeParse("2026-12-01").success && !shape.from.safeParse(undefined).success);
@@ -339,4 +350,19 @@ test("расход комьюнити: незаполненная колонка
   assert.match(dec.warnings[0], /не заполнен/);
   const [nov] = await answerMetric("spend", "community", "2026-11-01", "2026-11-30", "2026-12-29");
   assert.deepEqual([nov.value, nov.warnings], [2233.9, []]);
+});
+
+test("рассылки Mailchimp: письма, открытия и доля открытий по аудиториям", async () => {
+  await sql("delete from mailchimp_campaigns");
+  await sql("delete from mailchimp_audience_daily");
+  await loadRows({ sourceId: "mailchimp", table: "mailchimp_audience_daily", dateColumn: "date", tracked: [] }, await startRun("mailchimp"), [{ row_key: "2026-12-29|L1", date: "2026-12-29", list_id: "L1", name: "Lazybuguru LT", members: 20000, unsubscribed: 300, cleaned: 50 }], null);
+  await loadRows({ sourceId: "mailchimp", table: "mailchimp_campaigns", dateColumn: "send_date", tracked: [] }, await startRun("mailchimp"), [
+    { row_key: "c1", list_id: "L1", title: "Friday", subject: "s", send_date: "2026-12-05", emails_sent: 10000, unique_opens: 2500, unique_clicks: 300, unsubscribed: 12, bounces: 5 },
+    { row_key: "c2", list_id: "L1", title: "Monday", subject: "s", send_date: "2026-12-12", emails_sent: 10000, unique_opens: 3500, unique_clicks: 100, unsubscribed: 8, bounces: 5 },
+    { row_key: "c3", list_id: "L1", title: "Old", subject: "s", send_date: "2026-11-12", emails_sent: 999, unique_opens: 1, unique_clicks: 0, unsubscribed: 0, bounces: 0 },
+  ], null);
+  const call = await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_mailchimp", arguments: { from: "2026-12-01", to: "2026-12-31" } } }, "viewer", "t");
+  const out = JSON.parse((call as { result: { content: { text: string }[] } }).result.content[0].text);
+  assert.deepEqual([out.rows.length, out.rows[0].key, Number(out.rows[0].emails_sent), Number(out.rows[0].open_rate_pct), Number(out.rows[0].click_rate_pct), Number(out.rows[0].campaigns)], [1, "Lazybuguru LT", 20000, 30, 2, 2]);
+  assert.deepEqual([out.audiences_now[0].members, out.invoices_eur.length, out.coverage.campaigns_from], [20000, 1, "2026-11-12"]);
 });

@@ -163,6 +163,39 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: "get_mailchimp",
+    description: "Email-рассылки из Mailchimp: сколько писем отправлено, уникальные открытия и клики, open rate и click rate, отписки и возвраты — по аудиториям, по рассылкам или по месяцам; размер аудиторий сейчас; счета за сервис. Результат рассылок в деньгах (регистрации, FTD, доход) здесь нет: он в Voonix, сайт MAIL (get_voonix).",
+    roles: ["viewer", "developer"],
+    inputSchema: { type: "object", required: ["from", "to"], properties: { ...period, group_by: { type: "string", enum: ["audience", "campaign", "month", "total"] } } },
+    run: async (args) => {
+      const [from, to] = range(args);
+      const group = pick(args, { total: "'все'", audience: "coalesce(a.name, c.list_id)", campaign: "c.send_date::text || ' · ' || coalesce(nullif(c.title, ''), c.subject)", month: "to_char(c.send_date, 'YYYY-MM')" }, "audience");
+      const rows = await sql(
+        `select ${group} as key, count(*) as campaigns, sum(c.emails_sent) as emails_sent, sum(c.unique_opens) as unique_opens, sum(c.unique_clicks) as unique_clicks,
+           case when sum(c.emails_sent) > 0 then round(100.0 * sum(c.unique_opens) / sum(c.emails_sent), 1) end as open_rate_pct,
+           case when sum(c.emails_sent) > 0 then round(100.0 * sum(c.unique_clicks) / sum(c.emails_sent), 2) end as click_rate_pct,
+           sum(c.unsubscribed) as unsubscribed, sum(c.bounces) as bounces
+         from mailchimp_campaigns c
+         left join (select distinct on (list_id) list_id, name from mailchimp_audience_daily order by list_id, date desc) a on a.list_id = c.list_id
+         where c.send_date between $1 and $2 group by 1 order by sum(c.emails_sent) desc limit 200`,
+        [from, to],
+      );
+      const audiences = await sql("select distinct on (list_id) name, members, unsubscribed, cleaned, date from mailchimp_audience_daily order by list_id, date desc");
+      const invoices = await sql("select date, amount_eur, note from service_invoices where service = 'mailchimp' and date between $1 and $2 order by date", [from, to]);
+      const span = (await sql<{ lo: unknown; hi: unknown }>("select min(send_date) as lo, max(send_date) as hi from mailchimp_campaigns"))[0];
+      const day = (value: unknown) => (value ? (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10) : null);
+      return {
+        period: { from, to },
+        rows,
+        audiences_now: audiences,
+        invoices_eur: invoices,
+        coverage: { campaigns_from: day(span?.lo), campaigns_to: day(span?.hi) },
+        note: "Open rate и click rate считаются от числа отправленных писем по уникальным открытиям и кликам. Открытия занижены или завышены защитой почты (Apple Mail), это оценка. Размер аудитории известен только с даты подключения ядра, истории раньше нет.",
+        data_status: await dataStatus(["mailchimp"]),
+      };
+    },
+  },
+  {
     name: "get_voonix",
     description: "Результаты по данным Voonix: клики, регистрации, FTD, депозиты и доход в EUR. Умеет делить комьюнити по проектам и типам активности (Telegram, рассылки) через справочник названий трекеров. Итоговые цифры по веткам брать через get_metric; этот инструмент — для разбивки.",
     roles: ["viewer", "developer"],

@@ -1,5 +1,7 @@
 import { answer, claudeModel, type Turn } from "./scout.js";
 import { answerWithSdk } from "./scout-sdk.js";
+import { runExam } from "./exam/run.js";
+import { sql } from "./lib/db.js";
 import type { Role } from "./mcp.js";
 
 /**
@@ -32,7 +34,20 @@ const seen = new Set<string>();
 /** Тот, кто отвечает на вопрос: модель через API или агент по токену подписки. */
 export type Ask = (question: string, history: Turn[], role: Role, actor: string) => Promise<{ text: string; tools: string[] }>;
 
-export async function handleEvent(event: SlackEvent, ask: Ask, post: (channel: string, text: string, threadTs?: string) => Promise<void>): Promise<void> {
+/** Прогон экзамена по команде разработчика: возвращает текст отчёта для Slack. */
+export type Exam = (selector: string, ask: Ask) => Promise<string>;
+
+export const examReport: Exam = async (selector, ask) => {
+  const label = `s${Date.now()}:${selector}`;
+  const result = await runExam(label, ask);
+  if (!result || result.total === 0) return "Под такой запрос в методичке нет вопросов. Можно написать «экзамен», «экзамен ловушки» или «экзамен D01,K02».";
+  const failed = await sql<{ question_id: string; question: string; reasons: string }>("select question_id, question, reasons from exam_results where run_label = $1 and not ok order by id", [label]);
+  const head = `*Экзамен: сдано ${result.passed} из ${result.total}*`;
+  if (failed.length === 0) return `${head}\nПровалов нет.`;
+  return `${head}\n${failed.map((f) => `• *${f.question_id}* ${f.question}\n   ${f.reasons.slice(0, 300)}`).join("\n")}`;
+};
+
+export async function handleEvent(event: SlackEvent, ask: Ask, post: (channel: string, text: string, threadTs?: string) => Promise<void>, exam: Exam = examReport): Promise<void> {
   const direct = event.type === "message" && event.channel_type === "im";
   if (!(direct || event.type === "app_mention")) return;
   if (event.bot_id || event.subtype || !event.user || !event.channel || !event.ts) return;
@@ -43,6 +58,18 @@ export async function handleEvent(event: SlackEvent, ask: Ask, post: (channel: s
   const role = roleFor(event.user);
   if (!role) {
     await post(event.channel, "У меня пока нет разрешения отвечать вам. Доступ выдаёт Stanislav.", threadTs);
+    return;
+  }
+  // Команда разработчика: «экзамен», «экзамен ловушки», «экзамен D01,K02».
+  const command = /^(?:экзамен|exam)(?:\s+(.+))?$/i.exec(question);
+  if (command && role === "developer") {
+    const selector = (command[1] ?? "all").trim().toLowerCase();
+    await post(event.channel, `Запускаю экзамен (${selector === "all" ? "вся методичка" : selector}). Это несколько минут, отчёт пришлю сюда.`, threadTs);
+    try {
+      await post(event.channel, await exam(selector === "all" ? "all" : selector, ask), threadTs);
+    } catch (error) {
+      await post(event.channel, `Экзамен прервался: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`, threadTs);
+    }
     return;
   }
   const key = `${event.channel}:${event.thread_ts ?? (direct ? "im" : event.ts)}`;
